@@ -31,7 +31,7 @@ export async function registerCheckerTelegramRoute(app: FastifyInstance): Promis
     const chatId = message?.chat?.id;
     if (!chatId) return { ok: true };
 
-    const command = (message.text ?? "").trim().split(/\\s+/, 1)[0].toLowerCase();
+    const command = (message.text ?? "").trim().split(/\s+/, 1)[0].toLowerCase();
     const responseText = ["/start", "/help", "/status"].includes(command)
       ? [
           "🤖 <b>RATEIT Checker подключён.</b>",
@@ -40,7 +40,7 @@ export async function registerCheckerTelegramRoute(app: FastifyInstance): Promis
           "Автоматическая проверка игровых часов пока не активна: RATEIT ещё не подключил подтверждённый разрешённый источник статистики.",
           "",
           "Бот не запрашивает коды входа, пароли или Telegram-сессии."
-        ].join("\\n")
+        ].join("\n")
       : "Используй /start или /status, чтобы проверить состояние бота.";
 
     const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
