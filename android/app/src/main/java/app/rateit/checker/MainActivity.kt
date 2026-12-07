@@ -44,7 +44,7 @@ class MainActivity : Activity() {
             setOnClickListener {
                 val uid = uidInput.text.toString().trim()
                 if (uid.isNotEmpty() && uid.length <= 64) {
-                    val current = prefs.getStringSet("uids", emptySet())?.toMutableSet() ?: mutableSetOf()
+                    val current = prefs.getStringSet("uids", mutableSetOf())?.toMutableSet() ?: mutableSetOf()
                     current.add(uid)
                     prefs.edit().putStringSet("uids", current).apply()
                     uidInput.text.clear()
@@ -77,7 +77,7 @@ class MainActivity : Activity() {
     }
 
     private fun refreshList() {
-        val uids = prefs.getStringSet("uids", emptySet())?.toList()?.sorted().orEmpty()
+        val uids = prefs.getStringSet("uids", mutableSetOf())?.toList()?.sorted().orEmpty()
         list.text = if (uids.isEmpty()) "Очередь UID пуста." else "UID в очереди:\n" + uids.joinToString("\n")
     }
 
