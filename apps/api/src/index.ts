@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCallbac
 import { promisify } from "node:util";
 import cors from "@fastify/cors";
 import { checkDatabase, dbPool } from "./db.js";
+import { configureCheckerTelegramWebhook, registerCheckerTelegramRoute } from "./services/checker-telegram.js";
 import {
   START_ELO,
   MAX_HOURS_DIFFERENCE,
@@ -1056,8 +1057,11 @@ app.post<{ Body: { message?: { text?: string; from?: { id?: number }; chat?: { i
   return { ok: true };
 });
 
+await registerCheckerTelegramRoute(app);
+
 const port = Number(process.env.PORT ?? 3000);
 await app.listen({ port, host: "0.0.0.0" });
+await configureCheckerTelegramWebhook(app);
 
 if (telegramToken && telegramWebhookSecret) {
   try {
