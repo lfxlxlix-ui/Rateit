@@ -589,7 +589,7 @@ function AuthPanel({ close, initialMode = "login" }: { close: () => void; initia
       <h1 id="auth-title">{title}</h1>
       <p className="auth-subtitle">{mode === "register" ? "Создай профиль и собери все способы входа в одном месте." : mode === "recover" ? "Укажи почту, привязанную к аккаунту RATEIT." : "Войди удобным способом и продолжай свой путь."}</p>
       {mode !== "recover" && <div className="auth-providers">
-        {authProviders.map((provider) => <button type="button" key={provider.id} disabled={telegramBusy} onClick={() => provider.id === "telegram" ? void startTelegramLogin() : provider.id === "google" ? startGoogleLogin() : provider.id === "yandex" ? startYandexLogin() : provider.id === "facebook" ? startFacebookLogin() : setNotice(`${provider.label}: подключение будет добавлено следующим этапом.`)}>
+        {authProviders.map((provider) => <button type="button" key={provider.id} disabled={telegramBusy} onClick={() => provider.id === "telegram" ? void startTelegramLogin() : provider.id === "google" ? startGoogleLogin() : provider.id === "yandex" ? startYandexLogin() : provider.id === "facebook" ? startFacebookLogin() : undefined}>
           <b>{provider.mark}</b><span>{provider.label}</span><i>↗</i>
         </button>)}
       </div>}
