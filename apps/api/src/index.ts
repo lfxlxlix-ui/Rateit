@@ -1100,7 +1100,7 @@ app.post<{ Body: { message?: { text?: string; from?: { id?: number }; chat?: { i
   const chatId = message?.chat?.id;
   const telegramUserId = message?.from?.id;
   if (!chatId || !telegramUserId) return {ok:true};
-  if (!/^\\/start(?:@\\w+)?(?:\\s|$)/.test(message?.text ?? "")) return {ok:true};
+  if (!/^\/start(?:@\w+)?(?:\s|$)/.test(message?.text ?? "")) return {ok:true};
   const owner = await dbPool.query(
     "SELECT 1 FROM users u JOIN auth_identities ai ON ai.user_id=u.id WHERE u.id=$1 AND ai.provider='telegram' AND ai.provider_user_id=$2 LIMIT 1",
     [RATEIT_OWNER_USER_ID, String(telegramUserId)]
