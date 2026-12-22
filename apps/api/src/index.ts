@@ -870,6 +870,103 @@ app.get<{ Querystring: { code?: string; state?: string; error?: string } }>("/ap
   }
 });
 
+// Yandex ID OAuth: server-side authorization code flow with one-time state and exchange ticket.
+const yandexRedirectUri = process.env.YANDEX_REDIRECT_URI || "https://rateit-api-6chg.onrender.com/api/v1/auth/oauth/yandex/callback";
+
+app.get("/api/v1/auth/oauth/yandex/start", async (_request, reply) => {
+  const clientId = process.env.YANDEX_CLIENT_ID;
+  if (!clientId || !process.env.YANDEX_CLIENT_SECRET || !dbPool) {
+    return reply.code(503).send({ error: "Яндекс ID пока не настроен на сервере." });
+  }
+  const state = randomBytes(32).toString("base64url");
+  await dbPool.query(
+    "INSERT INTO oauth_login_attempts(state_hash,provider,expires_at) VALUES($1,'yandex',now()+interval '10 minutes')",
+    [sha256(state)]
+  );
+  const url = new URL("https://oauth.yandex.ru/authorize");
+  url.searchParams.set("client_id", clientId);
+  url.searchParams.set("redirect_uri", yandexRedirectUri);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("state", state);
+  url.searchParams.set("force_confirm", "yes");
+  return reply.redirect(url.toString());
+});
+
+app.get<{ Querystring: { code?: string; state?: string; error?: string } }>("/api/v1/auth/oauth/yandex/callback", async (request, reply) => {
+  const { code, state, error } = request.query;
+  const fail = (message: string) => reply.redirect(`${webOrigin}/?oauth_error=${encodeURIComponent(message)}`);
+  if (error) return fail("Вход через Яндекс ID отменён.");
+  if (!code || !state || state.length > 200) return fail("Не удалось подтвердить запрос Яндекс ID. Попробуй ещё раз.");
+  if (!dbPool) return fail("Сервис аккаунтов временно недоступен.");
+  try {
+    const claimed = await dbPool.query(
+      "UPDATE oauth_login_attempts SET consumed_at=now() WHERE state_hash=$1 AND provider='yandex' AND expires_at>now() AND consumed_at IS NULL RETURNING state_hash",
+      [sha256(state)]
+    );
+    if (!claimed.rowCount) return fail("Запрос Яндекс ID истёк или уже использован. Попробуй ещё раз.");
+    const tokenResponse = await fetch("https://oauth.yandex.ru/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        client_id: process.env.YANDEX_CLIENT_ID || "",
+        client_secret: process.env.YANDEX_CLIENT_SECRET || ""
+      })
+    });
+    if (!tokenResponse.ok) return fail("Яндекс ID не подтвердил авторизацию. Проверь настройки OAuth.");
+    const tokenData = await tokenResponse.json() as { access_token?: string };
+    if (!tokenData.access_token) return fail("Яндекс ID не вернул токен доступа.");
+    const profileResponse = await fetch("https://login.yandex.ru/info?format=json", {
+      headers: { authorization: `OAuth ${tokenData.access_token}` }
+    });
+    if (!profileResponse.ok) return fail("Не удалось получить профиль Яндекс ID.");
+    const profile = await profileResponse.json() as { id?: string | number; default_email?: string; emails?: string[]; display_name?: string; real_name?: string; login?: string };
+    const providerId = profile.id == null ? "" : String(profile.id);
+    const email = (profile.default_email || profile.emails?.[0] || "").trim().toLowerCase();
+    if (!providerId || !email || !email.includes("@")) {
+      return fail("Яндекс не вернул почту. В настройках приложения Яндекс ID включи право доступа к адресу электронной почты и попробуй снова.");
+    }
+    const client = await dbPool.connect();
+    let userId: string;
+    try {
+      await client.query("BEGIN");
+      const existingIdentity = await client.query("SELECT user_id FROM auth_identities WHERE provider='yandex' AND provider_user_id=$1 FOR UPDATE", [providerId]);
+      if (existingIdentity.rowCount) {
+        userId = existingIdentity.rows[0].user_id as string;
+      } else {
+        const existingEmail = await client.query("SELECT id FROM users WHERE lower(email)=lower($1) LIMIT 1", [email]);
+        if (existingEmail.rowCount) {
+          await client.query("ROLLBACK");
+          return fail("Эта почта уже зарегистрирована в RATEIT. Войди старым способом; автоматическая привязка Яндекс ID по почте отключена для защиты аккаунта.");
+        }
+        const base = (profile.login || email.split("@")[0] || "yandex").toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 15) || "yandex";
+        const loginName = `${base}_${randomBytes(4).toString("hex")}`.slice(0, 24);
+        const nickname = (profile.display_name?.trim().replace(/\s+/g, " ").slice(0, 24) || profile.real_name?.trim().replace(/\s+/g, " ").slice(0, 24) || base).slice(0, 24);
+        const created = await client.query("INSERT INTO users(nickname,login_name,email) VALUES($1,$2,$3) RETURNING id", [nickname, loginName, email]);
+        userId = created.rows[0].id as string;
+        await client.query("INSERT INTO player_stats(user_id,elo,level) VALUES($1,750,2)", [userId]);
+        await client.query("INSERT INTO auth_identities(user_id,provider,provider_user_id) VALUES($1,'yandex',$2)", [userId, providerId]);
+      }
+      await client.query("COMMIT");
+    } catch (dbError) {
+      await client.query("ROLLBACK");
+      throw dbError;
+    } finally {
+      client.release();
+    }
+    const ticket = randomBytes(32).toString("base64url");
+    await dbPool.query(
+      "UPDATE oauth_login_attempts SET ticket_hash=$1,user_id=$2,expires_at=now()+interval '2 minutes' WHERE state_hash=$3",
+      [sha256(ticket), userId, sha256(state)]
+    );
+    return reply.redirect(`${webOrigin}/?oauth_ticket=${encodeURIComponent(ticket)}`);
+  } catch (err) {
+    request.log.error(err);
+    return fail("Не удалось завершить вход через Яндекс ID. Попробуй позже.");
+  }
+});
+
 app.post<{ Body: { ticket?: string } }>("/api/v1/auth/oauth/exchange", async (request, reply) => {
   if (!dbPool) return reply.code(503).send({ error: "Сервис аккаунтов временно недоступен." });
   const ticket = request.body?.ticket;
