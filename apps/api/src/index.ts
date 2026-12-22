@@ -1,5 +1,5 @@
 import Fastify from "fastify";
-import { createHash, randomBytes, randomInt, randomUUID, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomInt, randomUUID, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import cors from "@fastify/cors";
 import { checkDatabase, dbPool } from "./db.js";
@@ -767,6 +767,7 @@ app.post("/api/v1/party/leave",async(request,reply)=>{
 });
 
 const telegramToken = process.env.TELEGRAM_BOT_TOKEN;
+const adminTelegramToken = process.env.RATEIT_ADMIN_BOT_TOKEN;
 const telegramBotUsername = "Rateit_auth_bot";
 const telegramWebhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -1057,11 +1058,88 @@ app.post<{ Body: { message?: { text?: string; from?: { id?: number }; chat?: { i
   return { ok: true };
 });
 
+
+const RATEIT_OWNER_USER_ID = "eacf042f-7906-464e-8b95-cdb9a737ad61";
+function validTelegramWebAppData(initData: string, botToken: string): { telegramUserId: string } | null {
+  if (!initData || initData.length > 8192) return null;
+  const params = new URLSearchParams(initData);
+  const receivedHash = params.get("hash");
+  const authDate = Number(params.get("auth_date"));
+  const userRaw = params.get("user");
+  if (!receivedHash || !/^[a-f0-9]{64}$/i.test(receivedHash) || !Number.isFinite(authDate) ||
+      Math.abs(Date.now() / 1000 - authDate) > 300 || !userRaw) return null;
+  params.delete("hash");
+  const checkString = [...params.entries()].sort(([a],[b]) => a.localeCompare(b)).map(([k,v]) => `${k}=${v}`).join("\\n");
+  const secretKey = createHmac("sha256", "WebAppData").update(botToken).digest();
+  const expected = createHmac("sha256", secretKey).update(checkString).digest("hex");
+  const a = Buffer.from(expected, "hex"), b = Buffer.from(receivedHash, "hex");
+  if (a.length !== b.length || !timingSafeEqual(a,b)) return null;
+  try {
+    const user = JSON.parse(userRaw) as { id?: number };
+    return user.id ? { telegramUserId: String(user.id) } : null;
+  } catch { return null; }
+}
+
+app.post<{ Body: { initData?: string } }>("/api/v1/admin/telegram/session", async (request, reply) => {
+  if (!dbPool || !adminTelegramToken) return reply.code(503).send({error:"Панель администратора временно недоступна."});
+  const verified = validTelegramWebAppData(request.body?.initData ?? "", adminTelegramToken);
+  if (!verified) return reply.code(401).send({error:"Telegram-сессия недействительна или устарела. Открой панель через бота."});
+  const owner = await dbPool.query(
+    "SELECT 1 FROM users u JOIN auth_identities ai ON ai.user_id=u.id WHERE u.id=$1 AND ai.provider='telegram' AND ai.provider_user_id=$2 LIMIT 1",
+    [RATEIT_OWNER_USER_ID, verified.telegramUserId]
+  );
+  if (!owner.rowCount) return reply.code(403).send({error:"Нет доступа к RATEIT CONTROL."});
+  return {token: await createSession(RATEIT_OWNER_USER_ID), admin:true};
+});
+
+app.post<{ Body: { message?: { text?: string; from?: { id?: number }; chat?: { id?: number } } } }>("/api/v1/webhooks/admin-telegram", async (request, reply) => {
+  if (!adminTelegramToken || !telegramWebhookSecret || !dbPool) return reply.code(503).send({error:"Admin Telegram bot is not configured."});
+  const supplied = request.headers["x-telegram-bot-api-secret-token"];
+  if (typeof supplied !== "string" || supplied !== telegramWebhookSecret) return reply.code(401).send({error:"Unauthorized"});
+  const message = request.body?.message;
+  const chatId = message?.chat?.id;
+  const telegramUserId = message?.from?.id;
+  if (!chatId || !telegramUserId) return {ok:true};
+  if (!/^\\/start(?:@\\w+)?(?:\\s|$)/.test(message?.text ?? "")) return {ok:true};
+  const owner = await dbPool.query(
+    "SELECT 1 FROM users u JOIN auth_identities ai ON ai.user_id=u.id WHERE u.id=$1 AND ai.provider='telegram' AND ai.provider_user_id=$2 LIMIT 1",
+    [RATEIT_OWNER_USER_ID, String(telegramUserId)]
+  );
+  const textMessage = owner.rowCount
+    ? "🛡 <b>RATEIT CONTROL</b>\\nЗащищённая панель проверки заявок."
+    : "⛔ Доступ к RATEIT CONTROL запрещён.";
+  const payload = {
+    chat_id: chatId, text: textMessage, parse_mode:"HTML",
+    ...(owner.rowCount ? {reply_markup:{inline_keyboard:[[{text:"ОТКРЫТЬ RATEIT CONTROL",web_app:{url:"https://rateit-client.onrender.com/control"}}]]}} : {})
+  };
+  await fetch(`https://api.telegram.org/bot${adminTelegramToken}/sendMessage`, {
+    method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify(payload)
+  });
+  return {ok:true};
+});
+
 await registerCheckerTelegramRoute(app);
 
 const port = Number(process.env.PORT ?? 3000);
 await app.listen({ port, host: "0.0.0.0" });
 await configureCheckerTelegramWebhook(app);
+
+if (adminTelegramToken && telegramWebhookSecret) {
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${adminTelegramToken}/setWebhook`, {
+      method:"POST", headers:{"content-type":"application/json"},
+      body:JSON.stringify({
+        url:"https://rateit-api-6chg.onrender.com/api/v1/webhooks/admin-telegram",
+        secret_token:telegramWebhookSecret,
+        allowed_updates:["message"]
+      })
+    });
+    const result = await response.json() as {ok?:boolean;description?:string};
+    if (result.ok) app.log.info("RATEIT admin Telegram webhook configured.");
+    else app.log.error({description:result.description},"RATEIT admin Telegram webhook setup failed.");
+  } catch (error) { app.log.error(error,"RATEIT admin Telegram webhook setup request failed."); }
+}
+
 
 if (telegramToken && telegramWebhookSecret) {
   try {
