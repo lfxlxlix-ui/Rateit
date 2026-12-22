@@ -626,10 +626,20 @@ export default function App() {
   const isRegistrationPath = window.location.pathname === "/registration";
   const isAccountConfirmPath = window.location.pathname === "/Is-this-your-account";
   const [authOpen, setAuthOpen] = useState(isRegistrationPath);
+  const [isAuthenticated, setIsAuthenticated] = useState(() => Boolean(localStorage.getItem("rateit-session")));
+  useEffect(() => {
+    const syncAuthState = () => setIsAuthenticated(Boolean(localStorage.getItem("rateit-session")));
+    window.addEventListener("storage", syncAuthState);
+    window.addEventListener("focus", syncAuthState);
+    return () => {
+      window.removeEventListener("storage", syncAuthState);
+      window.removeEventListener("focus", syncAuthState);
+    };
+  }, []);
   if (isAccountConfirmPath) return <TelegramAccountConfirm />;
   const content = active === "Главная" ? <Home go={setActive} /> : active === "Играть" ? <Play /> : active === "Друзья" ? <Friends /> : active === "История" ? <History /> : <Profile />;
   return <main className="app">
-    <header><a className="logo" onClick={() => setActive("Главная")}>RATE<span>IT</span></a><div className="online">● ПРОЕКТ В РАЗРАБОТКЕ</div><div className="header-actions"><button className="login-trigger" onClick={() => setAuthOpen(true)}>ВОЙТИ ↗</button><button className="avatar" onClick={() => setActive("Профиль")}>R</button></div></header>
+    <header><a className="logo" onClick={() => setActive("Главная")}>RATE<span>IT</span></a><div className="online">● ПРОЕКТ В РАЗРАБОТКЕ</div><div className="header-actions">{!isAuthenticated && <button className="login-trigger" onClick={() => setAuthOpen(true)}>ВОЙТИ ↗</button>}<button className="avatar" onClick={() => setActive("Профиль")}>R</button></div></header>
     {content}
     {authOpen && <AuthPanel initialMode={isRegistrationPath ? "register" : "login"} close={() => { setAuthOpen(false); if (isRegistrationPath) window.location.assign("/"); }} />}
     <nav aria-label="Основная навигация">{tabs.map((t, i) => <button key={t} aria-current={active === t ? "page" : undefined} className={active === t ? "active" : ""} onClick={() => setActive(t)}><strong>{["⌂", "♧", "+", "▤", "◉"][i]}</strong>{t}</button>)}</nav>
