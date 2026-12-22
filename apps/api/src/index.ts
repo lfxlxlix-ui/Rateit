@@ -967,6 +967,128 @@ app.get<{ Querystring: { code?: string; state?: string; error?: string } }>("/ap
   }
 });
 
+// VK ID OAuth 2.1: Authorization Code + PKCE, one-time state and exchange ticket.
+const vkRedirectUri = process.env.VK_REDIRECT_URI || "https://rateit-api-6chg.onrender.com/api/v1/auth/oauth/vk/callback";
+
+app.get("/api/v1/auth/oauth/vk/start", async (_request, reply) => {
+  const clientId = process.env.VK_CLIENT_ID;
+  if (!clientId || !dbPool) {
+    return reply.code(503).send({ error: "VK ID пока не настроен на сервере." });
+  }
+  const state = randomBytes(32).toString("base64url");
+  const codeVerifier = randomBytes(48).toString("base64url");
+  const codeChallenge = createHash("sha256").update(codeVerifier).digest("base64url");
+  await dbPool.query(
+    "INSERT INTO oauth_login_attempts(state_hash,provider,pkce_verifier,expires_at) VALUES($1,'vk',$2,now()+interval '10 minutes')",
+    [sha256(state), codeVerifier]
+  );
+  const url = new URL("https://id.vk.ru/authorize");
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("client_id", clientId);
+  url.searchParams.set("redirect_uri", vkRedirectUri);
+  url.searchParams.set("scope", "email vkid.personal_info");
+  url.searchParams.set("state", state);
+  url.searchParams.set("code_challenge", codeChallenge);
+  url.searchParams.set("code_challenge_method", "S256");
+  return reply.redirect(url.toString());
+});
+
+app.get<{ Querystring: { code?: string; state?: string; device_id?: string; error?: string; type?: string } }>("/api/v1/auth/oauth/vk/callback", async (request, reply) => {
+  const { code, state, device_id: deviceId, error } = request.query;
+  const fail = (message: string) => reply.redirect(`${webOrigin}/?oauth_error=${encodeURIComponent(message)}`);
+  if (error) return fail("Вход через VK ID отменён или не был разрешён.");
+  if (!code || !state || !deviceId || state.length > 200 || deviceId.length > 500) {
+    return fail("VK ID не вернул необходимые данные авторизации. Попробуй ещё раз.");
+  }
+  if (!dbPool) return fail("Сервис аккаунтов временно недоступен.");
+  try {
+    const claimed = await dbPool.query(
+      "UPDATE oauth_login_attempts SET consumed_at=now() WHERE state_hash=$1 AND provider='vk' AND expires_at>now() AND consumed_at IS NULL RETURNING pkce_verifier",
+      [sha256(state)]
+    );
+    const codeVerifier = claimed.rows[0]?.pkce_verifier as string | undefined;
+    if (!claimed.rowCount || !codeVerifier) return fail("Запрос VK ID истёк или уже использован. Попробуй ещё раз.");
+
+    const tokenUrl = new URL("https://id.vk.ru/oauth2/auth");
+    tokenUrl.searchParams.set("grant_type", "authorization_code");
+    tokenUrl.searchParams.set("client_id", process.env.VK_CLIENT_ID || "");
+    tokenUrl.searchParams.set("redirect_uri", vkRedirectUri);
+    tokenUrl.searchParams.set("code_verifier", codeVerifier);
+    tokenUrl.searchParams.set("device_id", deviceId);
+    tokenUrl.searchParams.set("state", state);
+    const tokenResponse = await fetch(tokenUrl, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ code })
+    });
+    if (!tokenResponse.ok) {
+      request.log.warn({ status: tokenResponse.status }, "VK ID token exchange failed");
+      return fail("VK ID не подтвердил авторизацию. Проверь настройки приложения и Redirect URI.");
+    }
+    const tokenData = await tokenResponse.json() as { access_token?: string; state?: string; error?: string; error_description?: string };
+    if (!tokenData.access_token || tokenData.state !== state) {
+      return fail("Не удалось проверить ответ VK ID. Попробуй начать вход заново.");
+    }
+
+    const profileUrl = new URL("https://id.vk.ru/oauth2/user_info");
+    profileUrl.searchParams.set("client_id", process.env.VK_CLIENT_ID || "");
+    const profileResponse = await fetch(profileUrl, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ access_token: tokenData.access_token })
+    });
+    if (!profileResponse.ok) return fail("Не удалось получить профиль VK ID.");
+    const profileData = await profileResponse.json() as {
+      user?: { user_id?: string | number; email?: string; first_name?: string; last_name?: string; avatar?: string };
+    };
+    const profile = profileData.user;
+    const providerId = profile?.user_id == null ? "" : String(profile.user_id);
+    const email = (profile?.email || "").trim().toLowerCase();
+    if (!providerId || !email || !email.includes("@")) {
+      return fail("VK ID не передал адрес электронной почты. Проверь, что у приложения запрошено разрешение email.");
+    }
+
+    const client = await dbPool.connect();
+    let userId: string;
+    try {
+      await client.query("BEGIN");
+      const existingIdentity = await client.query("SELECT user_id FROM auth_identities WHERE provider='vk' AND provider_user_id=$1 FOR UPDATE", [providerId]);
+      if (existingIdentity.rowCount) {
+        userId = existingIdentity.rows[0].user_id as string;
+      } else {
+        const existingEmail = await client.query("SELECT id FROM users WHERE lower(email)=lower($1) LIMIT 1", [email]);
+        if (existingEmail.rowCount) {
+          await client.query("ROLLBACK");
+          return fail("Эта почта уже зарегистрирована в RATEIT. Войди старым способом; автоматическая привязка VK ID по почте отключена для защиты аккаунта.");
+        }
+        const base = (profile?.first_name || email.split("@")[0] || "vkuser").toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 15) || "vkuser";
+        const loginName = `${base}_${randomBytes(4).toString("hex")}`.slice(0, 24);
+        const nickname = (`${profile?.first_name || ""} ${profile?.last_name || ""}`.trim().replace(/\s+/g, " ").slice(0, 24) || base);
+        const created = await client.query("INSERT INTO users(nickname,login_name,email) VALUES($1,$2,$3) RETURNING id", [nickname, loginName, email]);
+        userId = created.rows[0].id as string;
+        await client.query("INSERT INTO player_stats(user_id,elo,level) VALUES($1,750,2)", [userId]);
+        await client.query("INSERT INTO auth_identities(user_id,provider,provider_user_id) VALUES($1,'vk',$2)", [userId, providerId]);
+      }
+      await client.query("COMMIT");
+    } catch (dbError) {
+      await client.query("ROLLBACK");
+      throw dbError;
+    } finally {
+      client.release();
+    }
+
+    const ticket = randomBytes(32).toString("base64url");
+    await dbPool.query(
+      "UPDATE oauth_login_attempts SET ticket_hash=$1,user_id=$2,expires_at=now()+interval '2 minutes',pkce_verifier=NULL WHERE state_hash=$3",
+      [sha256(ticket), userId, sha256(state)]
+    );
+    return reply.redirect(`${webOrigin}/?oauth_ticket=${encodeURIComponent(ticket)}`);
+  } catch (err) {
+    request.log.error(err);
+    return fail("Не удалось завершить вход через VK ID. Попробуй позже.");
+  }
+});
+
 app.post<{ Body: { ticket?: string } }>("/api/v1/auth/oauth/exchange", async (request, reply) => {
   if (!dbPool) return reply.code(503).send({ error: "Сервис аккаунтов временно недоступен." });
   const ticket = request.body?.ticket;
