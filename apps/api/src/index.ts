@@ -1133,14 +1133,14 @@ app.post<{ Body: { message?: { text?: string; from?: { id?: number; username?: s
     });
   };
   if (!isAdmin) {
-    if (/^\\/(start|help)(?:@\\w+)?(?:\\s|$)/i.test(command) || command.startsWith("/p:") || command.startsWith("/z:")) {
+    if (/^\/(start|help)(?:@\\w+)?(?:\\s|$)/i.test(command) || command.startsWith("/p:") || command.startsWith("/z:")) {
       await send("⛔ Доступ к командам RATEIT запрещён.");
     }
     return {ok:true};
   }
   const escapeHtml = (value:unknown) => String(value ?? "—").replace(/[&<>"]/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"} as Record<string,string>)[ch]);
   const statusLabel = (status:string) => status==="accepted" ? "ПРИНЯТА" : status==="rejected" ? "ОТКЛОНЕНА" : "НА ПРОВЕРКЕ";
-  if (/^\\/(start|help)(?:@\\w+)?(?:\\s|$)/i.test(command)) {
+  if (/^\/(start|help)(?:@\\w+)?(?:\\s|$)/i.test(command)) {
     await send("🛡 <b>RATEIT CONTROL — команды</b>\n/p:ник — найти все заявки по нику\n/z:id — открыть заявку по ID\n\nПример: <code>/p:Uproiz</code> или <code>/z:11</code>", true);
     return {ok:true};
   }
