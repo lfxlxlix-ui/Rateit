@@ -413,16 +413,16 @@ const authProviders = [
   { id: "yandex", label: "Яндекс ID", mark: "Я", icon: "yandex" },
   { id: "discord", label: "Discord", mark: "D", icon: "discord" },
   { id: "github", label: "GitHub", mark: "⌘", icon: "github" },
-  { id: "email", label: "Email", mark: "@", icon: "" },
 ] as const;
 
 function AuthPanel({ close, initialMode = "login" }: { close: () => void; initialMode?: AuthMode }) {
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [identifier, setIdentifier] = useState("");
-  const [email, setEmail] = useState("");
   const [loginName, setLoginName] = useState("");
   const [nickname, setNickname] = useState("");
   const [password, setPassword] = useState("");
+  const [recoveryPhrase, setRecoveryPhrase] = useState("");
+  const [issuedRecoveryPhrase, setIssuedRecoveryPhrase] = useState("");
   const [notice, setNotice] = useState("");
   const [telegramChallengeId, setTelegramChallengeId] = useState("");
   const [telegramBotUrl, setTelegramBotUrl] = useState("");
@@ -451,11 +451,7 @@ function AuthPanel({ close, initialMode = "login" }: { close: () => void; initia
     window.location.assign(`${apiBase}/api/v1/auth/oauth/github/start`);
   };
 
-  const focusEmailLogin = () => {
-    setMode("login");
-    setNotice("Введи адрес почты и пароль в форме ниже. Email-вход уже доступен.");
-    window.setTimeout(() => document.querySelector(".auth-form")?.scrollIntoView({ behavior: "smooth", block: "center" }), 0);
-  };
+
 
   const startTelegramLogin = async () => {
     const telegramWindow = window.open("about:blank", "_blank");
@@ -568,23 +564,38 @@ function AuthPanel({ close, initialMode = "login" }: { close: () => void; initia
     setNotice("");
     try {
       if (mode === "recover") {
-        setNotice("Восстановление пароля будет подключено после настройки подтверждения почты.");
+        const response = await fetch(`${apiBase}/api/v1/auth/recover`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ loginName: identifier, recoveryPhrase, newPassword: password })
+        });
+        const data = await response.json() as { message?: string; error?: string };
+        if (!response.ok) throw new Error(data.error || "Не удалось восстановить пароль.");
+        setMode("login");
+        setPassword("");
+        setRecoveryPhrase("");
+        setNotice(data.message || "Пароль изменён. Войди с новым паролем.");
         return;
       }
       const endpoint = mode === "register" ? "/api/v1/auth/register" : "/api/v1/auth/login";
       const body = mode === "register"
-        ? { nickname, loginName, email, password, telegramRegistrationToken: sessionStorage.getItem("rateit-telegram-registration-token") || undefined }
+        ? { nickname, loginName, password, telegramRegistrationToken: sessionStorage.getItem("rateit-telegram-registration-token") || undefined }
         : { identifier, password };
       const response = await fetch(`${apiBase}${endpoint}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body)
       });
-      const data = await response.json() as { token?: string; user?: { nickname?: string }; error?: string };
+      const data = await response.json() as { token?: string; recoveryPhrase?: string; user?: { nickname?: string }; error?: string };
       if (!response.ok || !data.token) throw new Error(data.error || "Не удалось выполнить вход.");
       localStorage.setItem("rateit-session", data.token);
       if (data.user) localStorage.setItem("rateit-user", JSON.stringify(data.user));
-      if (mode === "register") sessionStorage.removeItem("rateit-telegram-registration-token");
+      if (mode === "register") {
+        sessionStorage.removeItem("rateit-telegram-registration-token");
+        if (!data.recoveryPhrase) throw new Error("Аккаунт создан, но секретная фраза не получена. Не закрывай окно и обратись в поддержку RATEIT.");
+        setIssuedRecoveryPhrase(data.recoveryPhrase);
+        return;
+      }
       close();
       window.location.assign("/");
     } catch (error) {
@@ -600,9 +611,9 @@ function AuthPanel({ close, initialMode = "login" }: { close: () => void; initia
       <div className="auth-brand">RATE<span>IT</span></div>
       <small>ЕДИНЫЙ АККАУНТ · ВСЕ ПЛАТФОРМЫ</small>
       <h1 id="auth-title">{title}</h1>
-      <p className="auth-subtitle">{mode === "register" ? "Создай профиль и собери все способы входа в одном месте." : mode === "recover" ? "Укажи почту, привязанную к аккаунту RATEIT." : "Войди удобным способом и продолжай свой путь."}</p>
-      {mode !== "recover" && <div className="auth-providers">
-        {authProviders.map((provider) => <button type="button" key={provider.id} disabled={telegramBusy} onClick={() => provider.id === "telegram" ? void startTelegramLogin() : provider.id === "google" ? startGoogleLogin() : provider.id === "yandex" ? startYandexLogin() : provider.id === "discord" ? startDiscordLogin() : provider.id === "github" ? startGitHubLogin() : provider.id === "email" ? focusEmailLogin() : undefined}>
+      <p className="auth-subtitle">{issuedRecoveryPhrase ? "Сохрани секретную фразу — она понадобится, если забудешь пароль." : mode === "register" ? "Создай профиль RATEIT. После регистрации получишь секретную фразу для восстановления." : mode === "recover" ? "Введи логин и секретную фразу, полученную при регистрации." : "Войди удобным способом и продолжай свой путь."}</p>
+      {mode !== "recover" && !issuedRecoveryPhrase && <div className="auth-providers">
+        {authProviders.map((provider) => <button type="button" key={provider.id} disabled={telegramBusy} onClick={() => provider.id === "telegram" ? void startTelegramLogin() : provider.id === "google" ? startGoogleLogin() : provider.id === "yandex" ? startYandexLogin() : provider.id === "discord" ? startDiscordLogin() : provider.id === "github" ? startGitHubLogin() : undefined}>
           <b className="auth-provider-icon">{provider.icon ? <img src={`https://cdn.simpleicons.org/${provider.icon}`} alt="" loading="lazy" /> : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5h18v11H3zM3.5 7l8.5 6 8.5-6" /></svg>}</b><span>{provider.label}</span><i>↗</i>
         </button>)}
       </div>}
@@ -616,22 +627,28 @@ function AuthPanel({ close, initialMode = "login" }: { close: () => void; initia
           <button className="primary wide" disabled={telegramBusy || telegramCode.length !== 6} type="submit">{telegramBusy ? "ПРОВЕРЯЕМ..." : "ПОДТВЕРДИТЬ КОД"}</button>
         </form> : <p className="auth-notice">Telegram подтверждён. Теперь заполни форму регистрации RATEIT.</p>}
       </section>}
-      {mode !== "recover" && <div className="auth-divider"><span>ИЛИ ПО ПАРОЛЮ</span></div>}
-      <form onSubmit={submit} className="auth-form">
+      {mode !== "recover" && !issuedRecoveryPhrase && <div className="auth-divider"><span>ИЛИ ПО ПАРОЛЮ</span></div>}
+      {!issuedRecoveryPhrase && <form onSubmit={submit} className="auth-form">
         {mode === "register" && <label>Игровой ник<input required maxLength={24} value={nickname} onChange={e => setNickname(e.target.value)} placeholder="Твой ник в RATEIT" /></label>}
         {mode === "register" && <label>Логин RATEIT<input required minLength={3} maxLength={24} value={loginName} onChange={e => setLoginName(e.target.value.replace(/\s/g, ""))} placeholder="Придумай уникальный логин" /></label>}
-        {mode === "register" && <label>Электронная почта<input required type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="name@example.com" /></label>}
-        {mode !== "register" && <label>{mode === "recover" ? "Электронная почта" : "Логин или электронная почта"}<input required type={mode === "recover" ? "email" : "text"} value={identifier} onChange={e => setIdentifier(e.target.value)} placeholder={mode === "recover" ? "name@example.com" : "Логин или name@example.com"} /></label>}
-        {mode !== "recover" && <label>Пароль<input required type="password" minLength={8} value={password} onChange={e => setPassword(e.target.value)} placeholder="Минимум 8 символов" autoComplete={mode === "register" ? "new-password" : "current-password"} /></label>}
+        {mode !== "register" && <label>Логин RATEIT<input required type="text" value={identifier} onChange={e => setIdentifier(e.target.value)} placeholder="Твой логин RATEIT" /></label>}
+        {mode === "recover" && <label>Секретная фраза<input required type="text" autoComplete="off" value={recoveryPhrase} onChange={e => setRecoveryPhrase(e.target.value)} placeholder="Введи сохранённую фразу" /></label>}
+        <label>{mode === "recover" ? "Новый пароль" : "Пароль"}<input required type="password" minLength={8} value={password} onChange={e => setPassword(e.target.value)} placeholder="Минимум 8 символов" autoComplete={mode === "login" ? "current-password" : "new-password"} /></label>
         <button className="primary wide" type="submit">{mode === "register" ? "СОЗДАТЬ АККАУНТ" : mode === "recover" ? "ВОССТАНОВИТЬ ДОСТУП" : "ВОЙТИ В RATEIT"} ↗</button>
-      </form>
+      </form>}
+      {issuedRecoveryPhrase && <section className="telegram-auth-box">
+        <div className="telegram-warning"><b>ВАЖНО — СОХРАНИ СЕКРЕТНУЮ ФРАЗУ</b><br/>Она показывается только сейчас. Если потеряешь её, восстановить доступ этим способом не получится. Никому не сообщай эту фразу.</div>
+        <code className="recovery-phrase">{issuedRecoveryPhrase}</code>
+        <button type="button" className="secondary wide" onClick={() => { void navigator.clipboard?.writeText(issuedRecoveryPhrase); setNotice("Фраза скопирована. Сохрани её в надёжном месте."); }}>СКОПИРОВАТЬ ФРАЗУ</button>
+        <button type="button" className="primary wide" onClick={() => { setIssuedRecoveryPhrase(""); close(); window.location.assign("/"); }}>Я СОХРАНИЛ ФРАЗУ — ПРОДОЛЖИТЬ</button>
+      </section>}
       {notice && <p className="auth-notice" role="status">{notice}</p>}
       <div className="auth-links">
         {mode === "login" && <button onClick={() => {setMode("recover");setNotice("");}}>Забыли пароль?</button>}
         {mode === "register" && <button onClick={() => {setMode("login");setNotice("");}}>Уже есть аккаунт? Войти</button>}
         {mode === "recover" && <button onClick={() => {setMode("login");setNotice("");}}>Вернуться ко входу</button>}
       </div>
-      <p className="auth-footnote">Пароль передаётся только защищённому API RATEIT и хранится на сервере в виде криптографического хеша.</p>
+      <p className="auth-footnote">Пароль и секретная фраза хранятся на сервере только в виде криптографических хешей.</p>
     </section>
   </div>;
 }
