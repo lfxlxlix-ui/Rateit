@@ -1093,6 +1093,28 @@ app.post<{ Body: { initData?: string } }>("/api/v1/admin/telegram/session", asyn
   return {token: await createSession(RATEIT_OWNER_USER_ID),admin:true};
 });
 
+app.get("/api/v1/admin/verification/pending", async (request, reply) => {
+  if (!dbPool) return reply.code(503).send({error:"База данных недоступна."});
+  const user = await authenticatedUser(request);
+  if (!user || user.id !== RATEIT_OWNER_USER_ID) return reply.code(403).send({error:"Нет доступа."});
+  const result = await dbPool.query("SELECT id,nickname,hours,level,rank,clan,review_reason,status,is_test,created_at FROM account_verification_requests WHERE status='pending' ORDER BY created_at ASC");
+  return {applications:result.rows};
+});
+
+app.post<{Params:{id:string};Body:{decision?:"accepted"|"rejected";nickname?:string;hours?:number}}>(
+  "/api/v1/admin/verification/:id/decision", async (request, reply) => {
+    if (!dbPool) return reply.code(503).send({error:"База данных недоступна."});
+    const user = await authenticatedUser(request);
+    if (!user || user.id !== RATEIT_OWNER_USER_ID) return reply.code(403).send({error:"Нет доступа."});
+    const id = Number(request.params.id);
+    const decision = request.body?.decision;
+    if (!Number.isSafeInteger(id) || id < 1 || !["accepted","rejected"].includes(decision ?? "")) return reply.code(400).send({error:"Некорректное решение."});
+    const result = await dbPool.query("UPDATE account_verification_requests SET status=$2,reviewed_at=now(),reviewed_by_telegram_id=$3 WHERE id=$1 AND status='pending' RETURNING id,nickname,status",[id,decision,String(user.id)]);
+    if (!result.rowCount) return reply.code(404).send({error:"Заявка не найдена или уже проверена."});
+    return {ok:true,application:result.rows[0]};
+  }
+);
+
 app.post<{ Body: { message?: { text?: string; from?: { id?: number }; chat?: { id?: number } } } }>("/api/v1/webhooks/admin-telegram", async (request, reply) => {
   if (!adminTelegramToken || !telegramWebhookSecret || !dbPool) return reply.code(503).send({error:"Admin Telegram bot is not configured."});
   const supplied = request.headers["x-telegram-bot-api-secret-token"];
