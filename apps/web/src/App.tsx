@@ -408,12 +408,12 @@ function Profile() {
 
 type AuthMode = "login" | "register" | "recover";
 const authProviders = [
-  { id: "google", label: "Google", mark: "G" },
-  { id: "telegram", label: "Telegram", mark: "➤" },
-  { id: "yandex", label: "Яндекс ID", mark: "Я" },
-  { id: "discord", label: "Discord", mark: "D" },
-  { id: "github", label: "GitHub", mark: "⌘" },
-  { id: "email", label: "Email", mark: "@" },
+  { id: "google", label: "Google", mark: "G", icon: "google" },
+  { id: "telegram", label: "Telegram", mark: "➤", icon: "telegram" },
+  { id: "yandex", label: "Яндекс ID", mark: "Я", icon: "yandex" },
+  { id: "discord", label: "Discord", mark: "D", icon: "discord" },
+  { id: "github", label: "GitHub", mark: "⌘", icon: "github" },
+  { id: "email", label: "Email", mark: "@", icon: "" },
 ] as const;
 
 function AuthPanel({ close, initialMode = "login" }: { close: () => void; initialMode?: AuthMode }) {
@@ -603,7 +603,7 @@ function AuthPanel({ close, initialMode = "login" }: { close: () => void; initia
       <p className="auth-subtitle">{mode === "register" ? "Создай профиль и собери все способы входа в одном месте." : mode === "recover" ? "Укажи почту, привязанную к аккаунту RATEIT." : "Войди удобным способом и продолжай свой путь."}</p>
       {mode !== "recover" && <div className="auth-providers">
         {authProviders.map((provider) => <button type="button" key={provider.id} disabled={telegramBusy} onClick={() => provider.id === "telegram" ? void startTelegramLogin() : provider.id === "google" ? startGoogleLogin() : provider.id === "yandex" ? startYandexLogin() : provider.id === "discord" ? startDiscordLogin() : provider.id === "github" ? startGitHubLogin() : provider.id === "email" ? focusEmailLogin() : undefined}>
-          <b>{provider.mark}</b><span>{provider.label}</span><i>↗</i>
+          <b className="auth-provider-icon">{provider.icon ? <img src={`https://cdn.simpleicons.org/${provider.icon}`} alt="" loading="lazy" /> : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5h18v11H3zM3.5 7l8.5 6 8.5-6" /></svg>}</b><span>{provider.label}</span><i>↗</i>
         </button>)}
       </div>}
       {telegramBotUrl && mode !== "recover" && mode !== "register" && <section className="telegram-auth-box">
