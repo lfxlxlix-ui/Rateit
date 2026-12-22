@@ -1060,7 +1060,8 @@ app.post<{ Body: { message?: { text?: string; from?: { id?: number }; chat?: { i
 
 
 const RATEIT_OWNER_USER_ID = "eacf042f-7906-464e-8b95-cdb9a737ad61";
-function validTelegramWebAppData(initData: string, botToken: string): { telegramUserId: string } | null {
+const RATEIT_ADMIN_USERNAMES = new Set(["uproiz", "auiqn"]);
+function validTelegramWebAppData(initData: string, botToken: string): { telegramUserId: string; username: string } | null {
   if (!initData || initData.length > 8192) return null;
   const params = new URLSearchParams(initData);
   const receivedHash = params.get("hash");
@@ -1075,8 +1076,9 @@ function validTelegramWebAppData(initData: string, botToken: string): { telegram
   const a = Buffer.from(expected, "hex"), b = Buffer.from(receivedHash, "hex");
   if (a.length !== b.length || !timingSafeEqual(a,b)) return null;
   try {
-    const user = JSON.parse(userRaw) as { id?: number };
-    return user.id ? { telegramUserId: String(user.id) } : null;
+    const user = JSON.parse(userRaw) as { id?: number; username?: string };
+    const username = (user.username ?? "").replace(/^@/, "").toLowerCase();
+    return user.id && username ? { telegramUserId: String(user.id), username } : null;
   } catch { return null; }
 }
 
@@ -1084,12 +1086,15 @@ app.post<{ Body: { initData?: string } }>("/api/v1/admin/telegram/session", asyn
   if (!dbPool || !adminTelegramToken) return reply.code(503).send({error:"Панель администратора временно недоступна."});
   const verified = validTelegramWebAppData(request.body?.initData ?? "", adminTelegramToken);
   if (!verified) return reply.code(401).send({error:"Telegram-сессия недействительна или устарела. Открой панель через бота."});
-  const owner = await dbPool.query(
-    "SELECT 1 FROM users u JOIN auth_identities ai ON ai.user_id=u.id WHERE u.id=$1 AND ai.provider='telegram' AND ai.provider_user_id=$2 LIMIT 1",
-    [RATEIT_OWNER_USER_ID, verified.telegramUserId]
+  if (!RATEIT_ADMIN_USERNAMES.has(verified.username)) {
+    return reply.code(403).send({error:"Нет доступа: Telegram username не входит в список администраторов."});
+  }
+  const account = await dbPool.query(
+    "SELECT u.id FROM users u JOIN auth_identities ai ON ai.user_id=u.id WHERE ai.provider='telegram' AND ai.provider_user_id=$1 LIMIT 1",
+    [verified.telegramUserId]
   );
-  if (!owner.rowCount) return reply.code(403).send({error:"Нет доступа к RATEIT CONTROL."});
-  return {token: await createSession(RATEIT_OWNER_USER_ID), admin:true};
+  if (!account.rowCount) return reply.code(403).send({error:"Сначала привяжи этот Telegram-аккаунт к аккаунту RATEIT."});
+  return {token: await createSession(account.rows[0].id),admin:true};
 });
 
 app.post<{ Body: { message?: { text?: string; from?: { id?: number }; chat?: { id?: number } } } }>("/api/v1/webhooks/admin-telegram", async (request, reply) => {
@@ -1101,16 +1106,19 @@ app.post<{ Body: { message?: { text?: string; from?: { id?: number }; chat?: { i
   const telegramUserId = message?.from?.id;
   if (!chatId || !telegramUserId) return {ok:true};
   if (!/^\/start(?:@\w+)?(?:\s|$)/.test(message?.text ?? "")) return {ok:true};
-  const owner = await dbPool.query(
-    "SELECT 1 FROM users u JOIN auth_identities ai ON ai.user_id=u.id WHERE u.id=$1 AND ai.provider='telegram' AND ai.provider_user_id=$2 LIMIT 1",
-    [RATEIT_OWNER_USER_ID, String(telegramUserId)]
-  );
-  const textMessage = owner.rowCount
+  const telegramUsername = (message?.from as {username?: string} | undefined)?.username?.replace(/^@/, "").toLowerCase() ?? "";
+  const allowedUsername = RATEIT_ADMIN_USERNAMES.has(telegramUsername);
+  const linkedAccount = allowedUsername ? await dbPool.query(
+    "SELECT u.id FROM users u JOIN auth_identities ai ON ai.user_id=u.id WHERE ai.provider='telegram' AND ai.provider_user_id=$1 LIMIT 1",
+    [String(telegramUserId)]
+  ) : {rowCount:0, rows:[] as Array<{id:string}>};
+  const isAdmin = Boolean(linkedAccount.rowCount);
+  const textMessage = isAdmin
     ? "🛡 <b>RATEIT CONTROL</b>\\nЗащищённая панель проверки заявок."
-    : "⛔ Доступ к RATEIT CONTROL запрещён.";
+    : "⛔ Доступ к RATEIT CONTROL запрещён. Проверь username и привязку Telegram к RATEIT.";
   const payload = {
     chat_id: chatId, text: textMessage, parse_mode:"HTML",
-    ...(owner.rowCount ? {reply_markup:{inline_keyboard:[[{text:"ОТКРЫТЬ RATEIT CONTROL",web_app:{url:"https://rateit-client.onrender.com/control"}}]]}} : {})
+    ...(isAdmin ? {reply_markup:{inline_keyboard:[[{text:"ОТКРЫТЬ RATEIT CONTROL",web_app:{url:"https://rateit-client.onrender.com/control"}}]]}} : {})
   };
   await fetch(`https://api.telegram.org/bot${adminTelegramToken}/sendMessage`, {
     method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify(payload)
