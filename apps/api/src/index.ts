@@ -1089,6 +1089,108 @@ app.get<{ Querystring: { code?: string; state?: string; device_id?: string; erro
   }
 });
 
+// Facebook Login OAuth: server-side authorization code flow with one-time state and exchange ticket.
+const facebookGraphVersion = "v27.0";
+const facebookRedirectUri = process.env.FACEBOOK_REDIRECT_URI || "https://rateit-api-6chg.onrender.com/api/v1/auth/oauth/facebook/callback";
+
+app.get("/api/v1/auth/oauth/facebook/start", async (_request, reply) => {
+  const clientId = process.env.FACEBOOK_CLIENT_ID;
+  if (!clientId || !process.env.FACEBOOK_CLIENT_SECRET || !dbPool) {
+    return reply.code(503).send({ error: "Facebook-вход пока не настроен на сервере." });
+  }
+  const state = randomBytes(32).toString("base64url");
+  await dbPool.query(
+    "INSERT INTO oauth_login_attempts(state_hash,provider,expires_at) VALUES($1,'facebook',now()+interval '10 minutes')",
+    [sha256(state)]
+  );
+  const url = new URL(`https://www.facebook.com/${facebookGraphVersion}/dialog/oauth`);
+  url.searchParams.set("client_id", clientId);
+  url.searchParams.set("redirect_uri", facebookRedirectUri);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("scope", "public_profile,email");
+  url.searchParams.set("state", state);
+  return reply.redirect(url.toString());
+});
+
+app.get<{ Querystring: { code?: string; state?: string; error?: string; error_description?: string } }>("/api/v1/auth/oauth/facebook/callback", async (request, reply) => {
+  const { code, state, error } = request.query;
+  const fail = (message: string) => reply.redirect(`${webOrigin}/?oauth_error=${encodeURIComponent(message)}`);
+  if (error) return fail("Вход через Facebook отменён или не был разрешён.");
+  if (!code || !state || state.length > 200) return fail("Facebook не вернул необходимые данные авторизации. Попробуй ещё раз.");
+  if (!dbPool) return fail("Сервис аккаунтов временно недоступен.");
+  try {
+    const claimed = await dbPool.query(
+      "UPDATE oauth_login_attempts SET consumed_at=now() WHERE state_hash=$1 AND provider='facebook' AND expires_at>now() AND consumed_at IS NULL RETURNING state_hash",
+      [sha256(state)]
+    );
+    if (!claimed.rowCount) return fail("Запрос Facebook истёк или уже использован. Попробуй ещё раз.");
+
+    const tokenUrl = new URL(`https://graph.facebook.com/${facebookGraphVersion}/oauth/access_token`);
+    tokenUrl.searchParams.set("client_id", process.env.FACEBOOK_CLIENT_ID || "");
+    tokenUrl.searchParams.set("client_secret", process.env.FACEBOOK_CLIENT_SECRET || "");
+    tokenUrl.searchParams.set("redirect_uri", facebookRedirectUri);
+    tokenUrl.searchParams.set("code", code);
+    const tokenResponse = await fetch(tokenUrl);
+    if (!tokenResponse.ok) {
+      request.log.warn({ status: tokenResponse.status }, "Facebook token exchange failed");
+      return fail("Facebook не подтвердил авторизацию. Проверь App ID, App Secret и Redirect URI.");
+    }
+    const tokenData = await tokenResponse.json() as { access_token?: string; token_type?: string };
+    if (!tokenData.access_token) return fail("Facebook не вернул токен доступа.");
+
+    const profileUrl = new URL(`https://graph.facebook.com/${facebookGraphVersion}/me`);
+    profileUrl.searchParams.set("fields", "id,name,email");
+    profileUrl.searchParams.set("access_token", tokenData.access_token);
+    const profileResponse = await fetch(profileUrl);
+    if (!profileResponse.ok) return fail("Не удалось получить профиль Facebook.");
+    const profile = await profileResponse.json() as { id?: string; name?: string; email?: string };
+    const providerId = profile.id?.trim();
+    const email = profile.email?.trim().toLowerCase();
+    if (!providerId || !email || !email.includes("@")) {
+      return fail("Facebook не передал email. Проверь, что у аккаунта Facebook подтверждён адрес почты и разрешён доступ email.");
+    }
+
+    const client = await dbPool.connect();
+    let userId: string;
+    try {
+      await client.query("BEGIN");
+      const existingIdentity = await client.query("SELECT user_id FROM auth_identities WHERE provider='facebook' AND provider_user_id=$1 FOR UPDATE", [providerId]);
+      if (existingIdentity.rowCount) {
+        userId = existingIdentity.rows[0].user_id as string;
+      } else {
+        const existingEmail = await client.query("SELECT id FROM users WHERE lower(email)=lower($1) LIMIT 1", [email]);
+        if (existingEmail.rowCount) {
+          await client.query("ROLLBACK");
+          return fail("Эта почта уже зарегистрирована в RATEIT. Войди старым способом; автоматическая привязка Facebook по почте отключена для защиты аккаунта.");
+        }
+        const base = (profile.name?.trim().replace(/\s+/g, " ").slice(0, 24) || email.split("@")[0] || "facebook").toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 15) || "facebook";
+        const loginName = `${base}_${randomBytes(4).toString("hex")}`.slice(0, 24);
+        const nickname = (profile.name?.trim().replace(/\s+/g, " ").slice(0, 24) || base).slice(0, 24);
+        const created = await client.query("INSERT INTO users(nickname,login_name,email) VALUES($1,$2,$3) RETURNING id", [nickname, loginName, email]);
+        userId = created.rows[0].id as string;
+        await client.query("INSERT INTO player_stats(user_id,elo,level) VALUES($1,750,2)", [userId]);
+        await client.query("INSERT INTO auth_identities(user_id,provider,provider_user_id) VALUES($1,'facebook',$2)", [userId, providerId]);
+      }
+      await client.query("COMMIT");
+    } catch (dbError) {
+      await client.query("ROLLBACK");
+      throw dbError;
+    } finally {
+      client.release();
+    }
+
+    const ticket = randomBytes(32).toString("base64url");
+    await dbPool.query(
+      "UPDATE oauth_login_attempts SET ticket_hash=$1,user_id=$2,expires_at=now()+interval '2 minutes' WHERE state_hash=$3",
+      [sha256(ticket), userId, sha256(state)]
+    );
+    return reply.redirect(`${webOrigin}/?oauth_ticket=${encodeURIComponent(ticket)}`);
+  } catch (err) {
+    request.log.error(err);
+    return fail("Не удалось завершить вход через Facebook. Попробуй позже.");
+  }
+});
+
 app.post<{ Body: { ticket?: string } }>("/api/v1/auth/oauth/exchange", async (request, reply) => {
   if (!dbPool) return reply.code(503).send({ error: "Сервис аккаунтов временно недоступен." });
   const ticket = request.body?.ticket;
