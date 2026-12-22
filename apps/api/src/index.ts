@@ -172,20 +172,21 @@ async function authenticatedUser(request: { headers: { authorization?: string } 
   return result.rows[0];
 }
 
-app.post<{ Body: { nickname?: string; loginName?: string; email?: string; password?: string; telegramRegistrationToken?: string } }>("/api/v1/auth/register", async (request, reply) => {
+app.post<{ Body: { nickname?: string; loginName?: string; password?: string; telegramRegistrationToken?: string } }>("/api/v1/auth/register", async (request, reply) => {
   if (!dbPool) return reply.code(503).send({ error: "Сервис аккаунтов временно недоступен." });
   const nickname = request.body?.nickname?.trim().replace(/\s+/g," ");
   const loginName = request.body?.loginName?.trim();
-  const email = request.body?.email?.trim().toLowerCase();
   const password = request.body?.password;
   const telegramRegistrationToken = request.body?.telegramRegistrationToken;
-  if (!nickname || nickname.length > 24 || !loginName || !/^[a-zA-Z0-9_]{3,24}$/.test(loginName) || !email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !password || password.length < 8 || password.length > 128) {
-    return reply.code(400).send({ error: "Проверь ник, логин (3–24 символа: латиница, цифры, _), почту и пароль (8–128 символов)." });
+  if (!nickname || nickname.length > 24 || !loginName || !/^[a-zA-Z0-9_]{3,24}$/.test(loginName) || !password || password.length < 8 || password.length > 128) {
+    return reply.code(400).send({ error: "Проверь ник, логин (3–24 символа: латиница, цифры, _) и пароль (8–128 символов)." });
   }
   const client = await dbPool.connect();
   try {
     await client.query("BEGIN");
-    const user = await client.query("INSERT INTO users(nickname,login_name,email,password_hash) VALUES($1,$2,$3,$4) RETURNING id", [nickname,loginName,email,await passwordHash(password)]);
+    const recoveryPhrase = randomBytes(24).toString("base64url");
+    const recoverySecretHash = await passwordHash(recoveryPhrase);
+    const user = await client.query("INSERT INTO users(nickname,login_name,password_hash,recovery_secret_hash) VALUES($1,$2,$3,$4) RETURNING id", [nickname,loginName,await passwordHash(password),recoverySecretHash]);
     const userId = user.rows[0].id as string;
     if (telegramRegistrationToken) {
       const ticket = await client.query(
@@ -200,15 +201,14 @@ app.post<{ Body: { nickname?: string; loginName?: string; email?: string; passwo
       await client.query("UPDATE telegram_registration_tickets SET consumed_at=now() WHERE token_hash=$1", [sha256(telegramRegistrationToken)]);
     }
     await client.query("INSERT INTO player_stats(user_id,elo,level) VALUES($1,750,2)",[userId]);
-    await client.query("INSERT INTO auth_identities(user_id,provider,provider_user_id) VALUES($1,'email',$2)",[userId,email]);
     const token = randomBytes(32).toString("base64url");
     await client.query("INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '30 days')",[userId,sha256(token)]);
     await client.query("COMMIT");
-    return reply.code(201).send({ token, user:{id:userId,nickname,loginName,email,elo:750,level:2} });
+    return reply.code(201).send({ token, recoveryPhrase, user:{id:userId,nickname,loginName,elo:750,level:2} });
   } catch (error) {
     await client.query("ROLLBACK");
     const pgError = error as { code?: string };
-    if (pgError.code === "23505") return reply.code(409).send({ error: "Этот логин или адрес почты уже зарегистрирован." });
+    if (pgError.code === "23505") return reply.code(409).send({ error: "Этот логин уже зарегистрирован." });
     request.log.error(error);
     return reply.code(500).send({ error: "Не удалось создать аккаунт." });
   } finally { client.release(); }
@@ -218,12 +218,31 @@ app.post<{ Body: { identifier?: string; password?: string } }>("/api/v1/auth/log
   if (!dbPool) return reply.code(503).send({ error: "Сервис аккаунтов временно недоступен." });
   const identifier = request.body?.identifier?.trim();
   const password = request.body?.password;
-  if (!identifier || !password) return reply.code(400).send({ error: "Укажи логин или почту и пароль." });
-  const result = await dbPool.query("SELECT id,nickname,login_name,email,password_hash FROM users WHERE lower(login_name)=lower($1) OR lower(email)=lower($1) LIMIT 1",[identifier]);
+  if (!identifier || !password) return reply.code(400).send({ error: "Укажи логин RATEIT и пароль." });
+  const result = await dbPool.query("SELECT id,nickname,login_name,email,password_hash FROM users WHERE lower(login_name)=lower($1) LIMIT 1",[identifier]);
   const user = result.rows[0];
-  if (!user || !user.password_hash || !(await passwordMatches(password,user.password_hash))) return reply.code(401).send({ error: "Неверный логин, почта или пароль." });
+  if (!user || !user.password_hash || !(await passwordMatches(password,user.password_hash))) return reply.code(401).send({ error: "Неверный логин или пароль." });
   const token = await createSession(user.id);
   return { token,user:{id:user.id,nickname:user.nickname,loginName:user.login_name,email:user.email} };
+});
+
+app.post<{ Body: { loginName?: string; recoveryPhrase?: string; newPassword?: string } }>("/api/v1/auth/recover", async (request, reply) => {
+  if (!dbPool) return reply.code(503).send({ error: "База данных недоступна." });
+  const loginName = request.body?.loginName?.trim();
+  const recoveryPhrase = request.body?.recoveryPhrase?.trim();
+  const newPassword = request.body?.newPassword;
+  if (!loginName || loginName.length > 24 || !recoveryPhrase || recoveryPhrase.length > 100 || !newPassword || newPassword.length < 8 || newPassword.length > 128) return reply.code(400).send({ error: "Проверь логин, секретную фразу и новый пароль (8–128 символов)." });
+  await dbPool.query("DELETE FROM password_recovery_attempts WHERE attempted_at < now() - interval '30 days'");
+  const attempts = await dbPool.query("SELECT count(*)::int AS total FROM password_recovery_attempts WHERE lower(login_name)=lower($1) AND attempted_at > now() - interval '15 minutes'", [loginName]);
+  if (Number(attempts.rows[0]?.total ?? 0) >= 5) return reply.code(429).send({ error: "Слишком много попыток. Попробуй позже." });
+  await dbPool.query("INSERT INTO password_recovery_attempts(login_name) VALUES($1)", [loginName]);
+  const found = await dbPool.query("SELECT id,recovery_secret_hash FROM users WHERE lower(login_name)=lower($1) LIMIT 1", [loginName]);
+  const user = found.rows[0];
+  if (!user?.recovery_secret_hash || !(await passwordMatches(recoveryPhrase, user.recovery_secret_hash))) return reply.code(400).send({ error: "Логин или секретная фраза неверны. Проверь сохранённую фразу." });
+  await dbPool.query("UPDATE users SET password_hash=$1,updated_at=now() WHERE id=$2", [await passwordHash(newPassword), user.id]);
+  await dbPool.query("DELETE FROM auth_sessions WHERE user_id=$1", [user.id]);
+  await dbPool.query("DELETE FROM password_recovery_attempts WHERE lower(login_name)=lower($1)", [loginName]);
+  return { ok: true, message: "Пароль изменён. Войди с новым паролем." };
 });
 
 app.get("/api/v1/auth/me", async (request, reply) => {
