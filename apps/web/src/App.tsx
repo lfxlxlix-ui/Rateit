@@ -622,35 +622,75 @@ function TelegramAccountConfirm() {
 }
 
 
+type TestApplication = {id:number; nickname:string; hours:number; level:number; rank:string; clan:string; reason:string; confidence:number; stage:"review"|"correct"|"edited"|"accepted"|"rejected"; correctedNickname:string; correctedHours:string};
+const testApplicationsSeed: TestApplication[] = [
+ {id:1,nickname:"Uproiz",hours:205,level:119,rank:"Gold 2",clan:"DEAF7_CLAN",reason:"Контрольный образец: проверить соответствие часов и профиля",confidence:92,stage:"review",correctedNickname:"Uproiz",correctedHours:"205"},
+ {id:2,nickname:"Uproiz_",hours:205,level:119,rank:"Gold 2",clan:"DEAF7_CLAN",reason:"Похожий ник; возможный повтор одной и той же заявки",confidence:87,stage:"review",correctedNickname:"Uproiz_",correctedHours:"205"},
+ {id:3,nickname:"[DEAF7]Uproiz",hours:25,level:119,rank:"Gold 2",clan:"DEAF7_CLAN",reason:"Часы сильно отличаются от контрольного профиля",confidence:96,stage:"review",correctedNickname:"[DEAF7]Uproiz",correctedHours:"25"},
+ {id:4,nickname:"Upr0iz",hours:205,level:19,rank:"Gold 2",clan:"DEAF7_CLAN",reason:"Несогласованность уровня с остальными данными",confidence:84,stage:"review",correctedNickname:"Upr0iz",correctedHours:"205"},
+ {id:5,nickname:"Uproiz",hours:250,level:119,rank:"Gold 2",clan:"DEAF7_CLAN",reason:"Возможное изменение значения часов на скриншоте",confidence:90,stage:"review",correctedNickname:"Uproiz",correctedHours:"250"},
+ {id:6,nickname:"DEAF7 | Uproiz",hours:205,level:119,rank:"Silver 1",clan:"DEAF7_CLAN",reason:"Ранг не совпадает с контрольными данными",confidence:82,stage:"review",correctedNickname:"DEAF7 | Uproiz",correctedHours:"205"},
+ {id:7,nickname:"Uproizツ",hours:520,level:119,rank:"Gold 2",clan:"DEAF7_CLAN",reason:"Необычное расхождение количества часов",confidence:94,stage:"review",correctedNickname:"Uproizツ",correctedHours:"520"},
+ {id:8,nickname:"Uproiz",hours:205,level:119,rank:"Gold 2",clan:"—",reason:"Не отображается ожидаемый клан",confidence:76,stage:"review",correctedNickname:"Uproiz",correctedHours:"205"},
+ {id:9,nickname:"Uproiz.official",hours:205,level:119,rank:"Gold 2",clan:"DEAF7_CLAN",reason:"Ник отличается от контрольного; возможная подмена",confidence:88,stage:"review",correctedNickname:"Uproiz.official",correctedHours:"205"},
+ {id:10,nickname:"Uproiz",hours:2050,level:119,rank:"Gold 2",clan:"DEAF7_CLAN",reason:"Значение часов выглядит аномальным относительно образца",confidence:98,stage:"review",correctedNickname:"Uproiz",correctedHours:"2050"}
+];
+
 function RateitControl() {
-  const [state,setState]=useState<"checking"|"allowed"|"denied">("checking");
-  const [notice,setNotice]=useState("Проверяем Telegram-доступ…");
-  useEffect(()=>{
-    const telegram=(window as any).Telegram?.WebApp;
-    telegram?.ready?.();
-    telegram?.expand?.();
-    const initData=telegram?.initData as string|undefined;
-    if(!initData){setState("denied");setNotice("Открой RATEIT CONTROL через Telegram-бота @Rateit_accept_bot.");return;}
-    fetch("https://rateit-api-6chg.onrender.com/api/v1/admin/telegram/session",{
-      method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({initData})
-    }).then(async response=>{
-      const data=await response.json();
-      if(!response.ok)throw new Error(data.error||"Нет доступа.");
-      setState("allowed");setNotice("Telegram-аккаунт администратора подтверждён.");
-    }).catch(error=>{setState("denied");setNotice(error instanceof Error?error.message:"Не удалось проверить доступ.");});
-  },[]);
-  return <main className="app control-shell">
-    <header><a className="logo">RATE<span>IT</span> CONTROL</a><span className="online">ADMIN</span></header>
-    <section className="page control-page">
-      <small>SECURE MODERATION · TELEGRAM MINI APP</small>
-      <h1 className="page-title">RATEIT <em>CONTROL</em></h1>
-      <article className="card control-card">
-        <div className={state==="allowed"?"control-status good":"control-status"}>{state==="checking"?"ПРОВЕРКА ДОСТУПА":state==="allowed"?"ДОСТУП ПОДТВЕРЖДЁН":"ДОСТУП ЗАКРЫТ"}</div>
-        <p>{notice}</p>
-        {state==="allowed"&&<div className="control-empty"><h2>Панель модерации</h2><p>Защищённое соединение с аккаунтом администратора установлено. Очередь заявок появится после подключения формы загрузки скриншотов и хранилища проверок.</p></div>}
-      </article>
-    </section>
-  </main>;
+ const [state,setState]=useState<"checking"|"allowed"|"denied">("checking");
+ const [notice,setNotice]=useState("Проверяем Telegram-доступ…");
+ const [applications,setApplications]=useState<TestApplication[]>(testApplicationsSeed);
+ const [selectedId,setSelectedId]=useState(1);
+ const [editNickname,setEditNickname]=useState("Uproiz");
+ const [editHours,setEditHours]=useState("205");
+ const [message,setMessage]=useState("Это демонстрационные заявки. Действия не отправляются в базу и не влияют на реальные аккаунты.");
+ const selected=applications.find(item=>item.id===selectedId) ?? applications[0];
+ const update=(id:number,patch:Partial<TestApplication>)=>setApplications(items=>items.map(item=>item.id===id?{...item,...patch}:item));
+ useEffect(()=>{
+  const telegram=(window as any).Telegram?.WebApp;
+  telegram?.ready?.(); telegram?.expand?.();
+  const initData=telegram?.initData as string|undefined;
+  if(!initData){setState("denied");setNotice("Открой RATEIT CONTROL через Telegram-бота @Rateit_accept_bot.");return;}
+  fetch("https://rateit-api-6chg.onrender.com/api/v1/admin/telegram/session",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({initData})})
+   .then(async response=>{const data=await response.json();if(!response.ok)throw new Error(data.error||"Нет доступа.");setState("allowed");setNotice("Telegram-аккаунт администратора подтверждён.");})
+   .catch(error=>{setState("denied");setNotice(error instanceof Error?error.message:"Не удалось проверить доступ.");});
+ },[]);
+ useEffect(()=>{setEditNickname(selected.correctedNickname);setEditHours(selected.correctedHours);},[selectedId]);
+ const reviewed=applications.filter(item=>item.stage==="accepted"||item.stage==="rejected").length;
+ return <main className="app control-shell">
+  <header><a className="logo">RATE<span>IT</span> CONTROL</a><span className="online">ADMIN</span></header>
+  <section className="page control-page">
+   <small>SECURE MODERATION · TELEGRAM MINI APP</small>
+   <h1 className="page-title">RATEIT <em>CONTROL</em></h1>
+   <article className="card control-card">
+    <div className={state==="allowed"?"control-status good":"control-status"}>{state==="checking"?"ПРОВЕРКА ДОСТУПА":state==="allowed"?"ДОСТУП ПОДТВЕРЖДЁН":"ДОСТУП ЗАКРЫТ"}</div>
+    <p>{notice}</p>
+    {state==="allowed"&&<>
+     <div className="test-banner"><b>ТЕСТОВЫЙ РЕЖИМ</b><span>10 сгенерированных заявок · без записи в базу</span></div>
+     <div className="review-summary"><div><b>{applications.length-reviewed}</b><span>В очереди</span></div><div><b>{reviewed}</b><span>Решено</span></div><div><b>10</b><span>Всего тестов</span></div></div>
+     <div className="review-layout">
+      <div className="review-list"><h2>ПОДОЗРИТЕЛЬНЫЕ ЗАЯВКИ</h2>
+       {applications.map(item=><button key={item.id} className={selectedId===item.id?"review-item selected":"review-item"} onClick={()=>setSelectedId(item.id)}>
+        <span className="review-avatar">{item.nickname.slice(0,1).toUpperCase()}</span><span className="review-item-main"><b>#{String(item.id).padStart(2,"0")} · {item.nickname}</b><small>{item.hours} ч · ур. {item.level} · {item.rank}</small></span><i className={item.stage==="accepted"?"approved":item.stage==="rejected"?"rejected":""}>{item.stage==="accepted"?"ПРИНЯТА":item.stage==="rejected"?"ОТКЛОНЕНА":"ПРОВЕРКА"}</i>
+       </button>)}
+      </div>
+      <div className="review-detail"><div className="review-detail-top"><small>ЗАЯВКА #{String(selected.id).padStart(2,"0")} · ТЕСТ</small><span>{selected.confidence}%</span></div>
+       <div className="review-profile"><div className="review-avatar large">{selected.nickname.slice(0,1).toUpperCase()}</div><div><h2>{selected.nickname}</h2><p>{selected.clan}</p></div></div>
+       <div className="review-metrics"><div><small>ЧАСЫ</small><b>{selected.hours} ч</b></div><div><small>УРОВЕНЬ</small><b>{selected.level}</b></div><div><small>РАНГ</small><b>{selected.rank}</b></div></div>
+       <p className="review-reason"><b>ПРИЧИНА ПРОВЕРКИ</b><br/>{selected.reason}</p>
+       {selected.stage==="review"&&<><p className="review-question">Результат распознавания верный?</p><div className="review-actions"><button className="primary" onClick={()=>update(selected.id,{stage:"correct"})}>ПРАВИЛЬНО</button><button className="secondary" onClick={()=>update(selected.id,{stage:"correct"})}>НЕПРАВИЛЬНО</button></div><p className="hint">Для теста обе кнопки открывают следующий шаг проверки.</p></>}
+       {selected.stage==="correct"&&<><p className="review-question">Распознавание подтверждено. Выбери решение:</p><div className="review-actions"><button className="primary" onClick={()=>update(selected.id,{stage:"accepted"})}>ПРИНЯТЬ ЗАЯВКУ</button><button className="danger" onClick={()=>update(selected.id,{stage:"rejected"})}>ОТКЛОНИТЬ ЗАЯВКУ</button></div></>}
+       {selected.stage==="edited"&&<><p className="review-question">Данные исправлены. Выбери решение:</p><div className="review-actions"><button className="primary" onClick={()=>update(selected.id,{stage:"accepted"})}>ПРИНЯТЬ ЗАЯВКУ</button><button className="danger" onClick={()=>update(selected.id,{stage:"rejected"})}>ОТКЛОНИТЬ ЗАЯВКУ</button></div></>}
+       {selected.stage==="accepted"&&<div className="decision accepted">ТЕСТОВАЯ ЗАЯВКА ПРИНЯТА</div>}
+       {selected.stage==="rejected"&&<div className="decision denied">ТЕСТОВАЯ ЗАЯВКА ОТКЛОНЕНА</div>}
+       {selected.stage==="correct"&&<><label className="review-edit-label">НИКНЕЙМ<input value={editNickname} onChange={event=>setEditNickname(event.target.value)} /></label><label className="review-edit-label">ЧАСЫ<input inputMode="numeric" value={editHours} onChange={event=>setEditHours(event.target.value.replace(/\D/g,"").slice(0,5))} /></label><button className="primary wide" disabled={!editNickname.trim()||!editHours} onClick={()=>update(selected.id,{correctedNickname:editNickname.trim(),correctedHours:editHours,stage:"edited"})}>ИЗМЕНИТЬ</button></>}
+      </div>
+     </div>
+     <p className="review-footnote">{message}</p>
+    </>}
+   </article>
+  </section>
+ </main>;
 }
 
 export default function App() {
