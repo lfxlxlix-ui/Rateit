@@ -639,20 +639,20 @@ const testApplicationsSeed: TestApplication[] = [
 function RateitControl() {
  const [state,setState]=useState<"checking"|"allowed"|"denied">("checking");
  const [notice,setNotice]=useState("Проверяем Telegram-доступ…");
- const [applications,setApplications]=useState<TestApplication[]>(testApplicationsSeed);
+ const [applications,setApplications]=useState<TestApplication[]>(testApplicationsSeed);\n const [adminToken,setAdminToken]=useState("");
  const [selectedId,setSelectedId]=useState(1);
  const [editNickname,setEditNickname]=useState("Uproiz");
  const [editHours,setEditHours]=useState("205");
- const [message,setMessage]=useState("Это демонстрационные заявки. Действия не отправляются в базу и не влияют на реальные аккаунты.");
+ const [message,setMessage]=useState("После решения заявка исчезнет из очереди, а её статус останется в базе данных.");
  const selected=applications.find(item=>item.id===selectedId) ?? applications[0];
- const update=(id:number,patch:Partial<TestApplication>)=>setApplications(items=>items.map(item=>item.id===id?{...item,...patch}:item));
+ const update=async(id:number,patch:Partial<TestApplication>)=>{if(patch.stage==="accepted"||patch.stage==="rejected"){try{const response=await fetch(`https://rateit-api-6chg.onrender.com/api/v1/admin/verification/${id}/decision`,{method:"POST",headers:{"content-type":"application/json",authorization:`Bearer ${adminToken}`},body:JSON.stringify({decision:patch.stage})});const data=await response.json();if(!response.ok)throw new Error(data.error||"Не удалось сохранить решение.");setApplications(items=>items.filter(item=>item.id!==id));setSelectedId(current=>current===id?(applications.find(item=>item.id!==id)?.id??0):current);setMessage("Решение сохранено в базе данных. Заявка удалена из очереди.");}catch(error){setMessage(error instanceof Error?error.message:"Ошибка сохранения.");}return;}setApplications(items=>items.map(item=>item.id===id?{...item,...patch}:item));};
  useEffect(()=>{
   const telegram=(window as any).Telegram?.WebApp;
   telegram?.ready?.(); telegram?.expand?.();
   const initData=telegram?.initData as string|undefined;
   if(!initData){setState("denied");setNotice("Открой RATEIT CONTROL через Telegram-бота @Rateit_accept_bot.");return;}
   fetch("https://rateit-api-6chg.onrender.com/api/v1/admin/telegram/session",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({initData})})
-   .then(async response=>{const data=await response.json();if(!response.ok)throw new Error(data.error||"Нет доступа.");setState("allowed");setNotice("Telegram-аккаунт администратора подтверждён.");})
+   .then(async response=>{const data=await response.json();if(!response.ok)throw new Error(data.error||"Нет доступа.");setAdminToken(data.token);const queueResponse=await fetch("https://rateit-api-6chg.onrender.com/api/v1/admin/verification/pending",{headers:{authorization:`Bearer ${data.token}`}});const queueData=await queueResponse.json();if(!queueResponse.ok)throw new Error(queueData.error||"Не удалось загрузить очередь.");if(Array.isArray(queueData.applications)&&queueData.applications.length){setApplications(queueData.applications.map((row:any)=>({id:Number(row.id),nickname:row.nickname,hours:Number(row.hours),level:Number(row.level??0),rank:row.rank??"—",clan:row.clan??"—",reason:row.review_reason??"",confidence:90,stage:"review" as const,correctedNickname:row.nickname,correctedHours:String(row.hours)})));setSelectedId(Number(queueData.applications[0].id));}else{setApplications([]);setSelectedId(0);}setState("allowed");setNotice("Telegram-аккаунт администратора подтверждён.");})
    .catch(error=>{setState("denied");setNotice(error instanceof Error?error.message:"Не удалось проверить доступ.");});
  },[]);
  useEffect(()=>{setEditNickname(selected.correctedNickname);setEditHours(selected.correctedHours);},[selectedId]);
@@ -666,15 +666,15 @@ function RateitControl() {
     <div className={state==="allowed"?"control-status good":"control-status"}>{state==="checking"?"ПРОВЕРКА ДОСТУПА":state==="allowed"?"ДОСТУП ПОДТВЕРЖДЁН":"ДОСТУП ЗАКРЫТ"}</div>
     <p>{notice}</p>
     {state==="allowed"&&<>
-     <div className="test-banner"><b>ТЕСТОВЫЙ РЕЖИМ</b><span>10 сгенерированных заявок · без записи в базу</span></div>
-     <div className="review-summary"><div><b>{applications.length-reviewed}</b><span>В очереди</span></div><div><b>{reviewed}</b><span>Решено</span></div><div><b>10</b><span>Всего тестов</span></div></div>
+     <div className="test-banner"><b>ОЧЕРЕДЬ ПРОВЕРКИ</b><span>Решения сохраняются в базе данных</span></div>
+     <div className="review-summary"><div><b>{applications.length}</b><span>В очереди</span></div><div><b>{reviewed}</b><span>Решено в этой сессии</span></div><div><b>{applications.length}</b><span>Заявок загружено</span></div></div>
      <div className="review-layout">
       <div className="review-list"><h2>ПОДОЗРИТЕЛЬНЫЕ ЗАЯВКИ</h2>
        {applications.map(item=><button key={item.id} className={selectedId===item.id?"review-item selected":"review-item"} onClick={()=>setSelectedId(item.id)}>
         <span className="review-avatar">{item.nickname.slice(0,1).toUpperCase()}</span><span className="review-item-main"><b>#{String(item.id).padStart(2,"0")} · {item.nickname}</b><small>{item.hours} ч · ур. {item.level} · {item.rank}</small></span><i className={item.stage==="accepted"?"approved":item.stage==="rejected"?"rejected":""}>{item.stage==="accepted"?"ПРИНЯТА":item.stage==="rejected"?"ОТКЛОНЕНА":"ПРОВЕРКА"}</i>
        </button>)}
       </div>
-      <div className="review-detail"><div className="review-detail-top"><small>ЗАЯВКА #{String(selected.id).padStart(2,"0")} · ТЕСТ</small><span>{selected.confidence}%</span></div>
+      {selected&&<div className="review-detail"><div className="review-detail-top"><small>ЗАЯВКА #{String(selected.id).padStart(2,"0")} · ТЕСТ</small><span>{selected.confidence}%</span></div>
        <div className="review-profile"><div className="review-avatar large">{selected.nickname.slice(0,1).toUpperCase()}</div><div><h2>{selected.nickname}</h2><p>{selected.clan}</p></div></div>
        <div className="review-metrics"><div><small>ЧАСЫ</small><b>{selected.hours} ч</b></div><div><small>УРОВЕНЬ</small><b>{selected.level}</b></div><div><small>РАНГ</small><b>{selected.rank}</b></div></div>
        <p className="review-reason"><b>ПРИЧИНА ПРОВЕРКИ</b><br/>{selected.reason}</p>
