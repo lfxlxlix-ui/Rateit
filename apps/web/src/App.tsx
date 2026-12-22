@@ -690,7 +690,7 @@ function RateitControl() {
        {selected.stage==="accepted"&&<div className="decision accepted">ТЕСТОВАЯ ЗАЯВКА ПРИНЯТА</div>}
        {selected.stage==="rejected"&&<div className="decision denied">ТЕСТОВАЯ ЗАЯВКА ОТКЛОНЕНА</div>}
        {selected.stage==="correct"&&<><label className="review-edit-label">НИКНЕЙМ<input value={editNickname} onChange={event=>setEditNickname(event.target.value)} /></label><label className="review-edit-label">ЧАСЫ<input inputMode="numeric" value={editHours} onChange={event=>setEditHours(event.target.value.replace(/\D/g,"").slice(0,5))} /></label><button className="primary wide" disabled={!editNickname.trim()||!editHours} onClick={()=>update(selected.id,{correctedNickname:editNickname.trim(),correctedHours:editHours,stage:"edited"})}>ИЗМЕНИТЬ</button></>}
-      </div>
+      </div>}
      </div>
      <p className="review-footnote">{message}</p>
     </>}
