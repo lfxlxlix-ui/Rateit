@@ -1128,17 +1128,17 @@ app.post<{ Body: { message?: { text?: string; from?: { id?: number }; chat?: { i
   const command = String(message?.text ?? "").trim();
   if (isAdmin && dbPool) {
     const escapeHtml = (value: unknown) => String(value ?? "—").replace(/[&<>"]/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"} as Record<string,string>)[ch]);
-    const byNickname = command.match(/^\\/p:(.{1,64})$/i);
-    const byId = command.match(/^\\/z:(\\d{1,12})$/i);
+    const byNickname = command.startsWith("/p:") ? command.slice(3).trim() : "";
+    const byId = command.startsWith("/z:") ? command.slice(3).trim() : "";
     if (byNickname) {
-      const result = await dbPool.query("SELECT id,nickname,status FROM account_verification_requests WHERE nickname ILIKE $1 ORDER BY created_at DESC LIMIT 30",[byNickname[1].trim()]);
+      const result = await dbPool.query("SELECT id,nickname,status FROM account_verification_requests WHERE nickname ILIKE $1 ORDER BY created_at DESC LIMIT 30",[byNickname]);
       const statusLabel = (status:string) => status==="accepted" ? "ПРИНЯТА" : status==="rejected" ? "ОТКЛОНЕНА" : "НА ПРОВЕРКЕ";
       const body = result.rowCount ? "🔎 <b>Заявки по нику</b>\\n"+result.rows.map(row=>`ID: <code>${row.id}</code> · Ник: <b>${escapeHtml(row.nickname)}</b> · ${statusLabel(row.status)}`).join("\\n") : "Заявки с таким ником не найдены.";
       await fetch(`https://api.telegram.org/bot${adminTelegramToken}/sendMessage`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({chat_id:chatId,text:body,parse_mode:"HTML"})});
       return {ok:true};
     }
-    if (byId) {
-      const result = await dbPool.query("SELECT id,nickname,hours,level,rank,clan,review_reason,status,is_test,created_at FROM account_verification_requests WHERE id=$1",[byId[1]]);
+    if (/^\d{1,12}$/.test(byId)) {
+      const result = await dbPool.query("SELECT id,nickname,hours,level,rank,clan,review_reason,status,is_test,created_at FROM account_verification_requests WHERE id=$1",[byId]);
       const row=result.rows[0];
       const body=row ? `📄 <b>Заявка #${row.id}</b>\\nНик: <b>${escapeHtml(row.nickname)}</b>\\nЧасы: ${row.hours}\\nУровень: ${escapeHtml(row.level)}\\nРанг: ${escapeHtml(row.rank)}\\nКлан: ${escapeHtml(row.clan)}\\nСтатус: <b>${row.status==="accepted"?"ПРИНЯТА":row.status==="rejected"?"ОТКЛОНЕНА":"НА ПРОВЕРКЕ"}</b>\\nПричина: ${escapeHtml(row.review_reason)}\\nТип: ${row.is_test?"ТЕСТОВАЯ":"РЕАЛЬНАЯ"}\\nСоздана: ${new Date(row.created_at).toLocaleString("ru-RU")}` : "Заявка с таким ID не найдена.";
       await fetch(`https://api.telegram.org/bot${adminTelegramToken}/sendMessage`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({chat_id:chatId,text:body,parse_mode:"HTML"})});
