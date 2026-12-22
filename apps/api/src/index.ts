@@ -772,6 +772,120 @@ const telegramBotUsername = "Rateit_auth_bot";
 const telegramWebhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
+// Google OAuth: server-side authorization code flow with one-time state and exchange ticket.
+const googleRedirectUri = process.env.GOOGLE_REDIRECT_URI || "https://rateit-api-6chg.onrender.com/api/v1/auth/oauth/google/callback";
+const webOrigin = process.env.WEB_ORIGIN || "https://rateit-client.onrender.com";
+
+app.get("/api/v1/auth/oauth/google/start", async (_request, reply) => {
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  if (!clientId || !process.env.GOOGLE_CLIENT_SECRET || !dbPool) {
+    return reply.code(503).send({ error: "Google-вход пока не настроен на сервере." });
+  }
+  const state = randomBytes(32).toString("base64url");
+  await dbPool.query(
+    "INSERT INTO oauth_login_attempts(state_hash,provider,expires_at) VALUES($1,'google',now()+interval '10 minutes')",
+    [sha256(state)]
+  );
+  const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  url.searchParams.set("client_id", clientId);
+  url.searchParams.set("redirect_uri", googleRedirectUri);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("scope", "openid email profile");
+  url.searchParams.set("state", state);
+  url.searchParams.set("prompt", "select_account");
+  return reply.redirect(url.toString());
+});
+
+app.get<{ Querystring: { code?: string; state?: string; error?: string } }>("/api/v1/auth/oauth/google/callback", async (request, reply) => {
+  const { code, state, error } = request.query;
+  const fail = (message: string) => reply.redirect(`${webOrigin}/?oauth_error=${encodeURIComponent(message)}`);
+  if (error) return fail("Вход через Google отменён.");
+  if (!code || !state || state.length > 200) return fail("Не удалось подтвердить запрос Google. Попробуй ещё раз.");
+  if (!dbPool) return fail("Сервис аккаунтов временно недоступен.");
+  try {
+    const claimed = await dbPool.query(
+      "UPDATE oauth_login_attempts SET consumed_at=now() WHERE state_hash=$1 AND provider='google' AND expires_at>now() AND consumed_at IS NULL RETURNING state_hash",
+      [sha256(state)]
+    );
+    if (!claimed.rowCount) return fail("Запрос Google истёк или уже использован. Попробуй ещё раз.");
+    const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code,
+        client_id: process.env.GOOGLE_CLIENT_ID || "",
+        client_secret: process.env.GOOGLE_CLIENT_SECRET || "",
+        redirect_uri: googleRedirectUri,
+        grant_type: "authorization_code"
+      })
+    });
+    if (!tokenResponse.ok) return fail("Google не подтвердил авторизацию. Проверь настройки OAuth.");
+    const tokenData = await tokenResponse.json() as { access_token?: string };
+    if (!tokenData.access_token) return fail("Google не вернул токен доступа.");
+    const profileResponse = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+      headers: { authorization: `Bearer ${tokenData.access_token}` }
+    });
+    if (!profileResponse.ok) return fail("Не удалось получить профиль Google.");
+    const profile = await profileResponse.json() as { sub?: string; email?: string; email_verified?: boolean; name?: string };
+    const providerId = profile.sub?.trim();
+    const email = profile.email?.trim().toLowerCase();
+    if (!providerId || !email || profile.email_verified !== true) return fail("Google не подтвердил адрес электронной почты.");
+    const client = await dbPool.connect();
+    let userId: string;
+    try {
+      await client.query("BEGIN");
+      const existingIdentity = await client.query("SELECT user_id FROM auth_identities WHERE provider='google' AND provider_user_id=$1 FOR UPDATE", [providerId]);
+      if (existingIdentity.rowCount) {
+        userId = existingIdentity.rows[0].user_id as string;
+      } else {
+        const existingEmail = await client.query("SELECT id FROM users WHERE lower(email)=lower($1) LIMIT 1", [email]);
+        if (existingEmail.rowCount) {
+          await client.query("ROLLBACK");
+          return fail("Эта почта уже зарегистрирована в RATEIT. Войди старым способом; автоматическая привязка Google по почте отключена для защиты аккаунта.");
+        }
+        const base = (email.split("@")[0] || "google").toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 15) || "google";
+        const loginName = `${base}_${randomBytes(4).toString("hex")}`.slice(0,24);
+        const nickname = (profile.name?.trim().replace(/\s+/g," ").slice(0,24) || base).slice(0,24);
+        const created = await client.query("INSERT INTO users(nickname,login_name,email) VALUES($1,$2,$3) RETURNING id", [nickname, loginName, email]);
+        userId = created.rows[0].id as string;
+        await client.query("INSERT INTO player_stats(user_id,elo,level) VALUES($1,750,2)", [userId]);
+        await client.query("INSERT INTO auth_identities(user_id,provider,provider_user_id) VALUES($1,'google',$2)", [userId, providerId]);
+      }
+      await client.query("COMMIT");
+    } catch (dbError) {
+      await client.query("ROLLBACK");
+      throw dbError;
+    } finally {
+      client.release();
+    }
+    const ticket = randomBytes(32).toString("base64url");
+    await dbPool.query(
+      "UPDATE oauth_login_attempts SET ticket_hash=$1,user_id=$2,expires_at=now()+interval '2 minutes' WHERE state_hash=$3",
+      [sha256(ticket), userId, sha256(state)]
+    );
+    return reply.redirect(`${webOrigin}/?oauth_ticket=${encodeURIComponent(ticket)}`);
+  } catch (err) {
+    request.log.error(err);
+    return fail("Не удалось завершить вход через Google. Попробуй позже.");
+  }
+});
+
+app.post<{ Body: { ticket?: string } }>("/api/v1/auth/oauth/exchange", async (request, reply) => {
+  if (!dbPool) return reply.code(503).send({ error: "Сервис аккаунтов временно недоступен." });
+  const ticket = request.body?.ticket;
+  if (!ticket || ticket.length > 200) return reply.code(400).send({ error: "Некорректный запрос авторизации." });
+  const claimed = await dbPool.query(
+    "DELETE FROM oauth_login_attempts WHERE ticket_hash=$1 AND expires_at>now() AND user_id IS NOT NULL RETURNING user_id",
+    [sha256(ticket)]
+  );
+  if (!claimed.rowCount) return reply.code(401).send({ error: "Ссылка входа истекла или уже использована. Начни вход заново." });
+  const userId = claimed.rows[0].user_id as string;
+  const token = await createSession(userId);
+  const result = await dbPool.query("SELECT id,nickname,login_name,email FROM users WHERE id=$1", [userId]);
+  return { token, user: result.rows[0] };
+});
+
+
 async function sendTelegramMessage(chatId: number, text: string) {
   if (!telegramToken) throw new Error("TELEGRAM_BOT_TOKEN is not configured");
   const response = await fetch(`https://api.telegram.org/bot${telegramToken}/sendMessage`, {
