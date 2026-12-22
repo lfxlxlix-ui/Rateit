@@ -1103,12 +1103,7 @@ app.post<{ Body: { message?: { text?: string; from?: { id?: number }; chat?: { i
   if (!chatId || !telegramUserId) return {ok:true};
   if (!/^\/start(?:@\w+)?(?:\s|$)/.test(message?.text ?? "")) return {ok:true};
   const telegramUsername = (message?.from as {username?: string} | undefined)?.username?.replace(/^@/, "").toLowerCase() ?? "";
-  const allowedUsername = RATEIT_ADMIN_USERNAMES.has(telegramUsername);
-  const linkedAccount = allowedUsername ? await dbPool.query(
-    "SELECT u.id FROM users u JOIN auth_identities ai ON ai.user_id=u.id WHERE ai.provider='telegram' AND ai.provider_user_id=$1 LIMIT 1",
-    [String(telegramUserId)]
-  ) : {rowCount:0, rows:[] as Array<{id:string}>};
-  const isAdmin = Boolean(linkedAccount.rowCount);
+  const isAdmin = RATEIT_ADMIN_USERNAMES.has(telegramUsername);
   const textMessage = isAdmin
     ? "🛡 <b>RATEIT CONTROL</b>\\nЗащищённая панель проверки заявок."
     : "⛔ Доступ к RATEIT CONTROL запрещён. Проверь username и привязку Telegram к RATEIT.";
