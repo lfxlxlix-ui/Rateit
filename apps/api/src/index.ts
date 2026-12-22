@@ -772,6 +772,134 @@ const telegramBotUsername = "Rateit_auth_bot";
 const telegramWebhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
+// Shared account creation and one-time session ticket for Discord and GitHub OAuth.
+async function finishExternalOAuth(provider: "discord" | "github", providerId: string, email: string, displayName: string, state: string, fail: (message: string) => unknown) {
+  if (!dbPool) return fail("Сервис аккаунтов временно недоступен.");
+  const client = await dbPool.connect();
+  let userId: string;
+  try {
+    await client.query("BEGIN");
+    const existingIdentity = await client.query("SELECT user_id FROM auth_identities WHERE provider=$1 AND provider_user_id=$2 FOR UPDATE", [provider, providerId]);
+    if (existingIdentity.rowCount) {
+      userId = existingIdentity.rows[0].user_id as string;
+    } else {
+      const existingEmail = await client.query("SELECT id FROM users WHERE lower(email)=lower($1) LIMIT 1", [email]);
+      if (existingEmail.rowCount) {
+        await client.query("ROLLBACK");
+        return fail("Эта почта уже зарегистрирована в RATEIT. Войди старым способом; автоматическая привязка аккаунтов по почте отключена для защиты профиля.");
+      }
+      const base = (displayName || email.split("@")[0] || provider).toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 15) || provider;
+      const loginName = `${base}_${randomBytes(4).toString("hex")}`.slice(0, 24);
+      const nickname = (displayName || base).replace(/\\s+/g, " ").slice(0, 24);
+      const created = await client.query("INSERT INTO users(nickname,login_name,email) VALUES($1,$2,$3) RETURNING id", [nickname, loginName, email]);
+      userId = created.rows[0].id as string;
+      await client.query("INSERT INTO player_stats(user_id,elo,level) VALUES($1,750,2)", [userId]);
+      await client.query("INSERT INTO auth_identities(user_id,provider,provider_user_id) VALUES($1,$2,$3)", [userId, provider, providerId]);
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+  const ticket = randomBytes(32).toString("base64url");
+  await dbPool.query("UPDATE oauth_login_attempts SET ticket_hash=$1,user_id=$2,expires_at=now()+interval '2 minutes' WHERE state_hash=$3", [sha256(ticket), userId, sha256(state)]);
+  return `${webOrigin}/?oauth_ticket=${encodeURIComponent(ticket)}`;
+}
+
+const discordRedirectUri = process.env.DISCORD_REDIRECT_URI || "https://rateit-api-6chg.onrender.com/api/v1/auth/oauth/discord/callback";
+app.get("/api/v1/auth/oauth/discord/start", async (_request, reply) => {
+  const clientId = process.env.DISCORD_CLIENT_ID;
+  if (!clientId || !process.env.DISCORD_CLIENT_SECRET || !dbPool) return reply.code(503).send({ error: "Discord-вход пока не настроен на сервере." });
+  const state = randomBytes(32).toString("base64url");
+  await dbPool.query("INSERT INTO oauth_login_attempts(state_hash,provider,expires_at) VALUES($1,'discord',now()+interval '10 minutes')", [sha256(state)]);
+  const url = new URL("https://discord.com/oauth2/authorize");
+  url.searchParams.set("client_id", clientId);
+  url.searchParams.set("redirect_uri", discordRedirectUri);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("scope", "identify email");
+  url.searchParams.set("state", state);
+  return reply.redirect(url.toString());
+});
+app.get<{ Querystring: { code?: string; state?: string; error?: string } }>("/api/v1/auth/oauth/discord/callback", async (request, reply) => {
+  const { code, state, error } = request.query;
+  const fail = (message: string) => reply.redirect(`${webOrigin}/?oauth_error=${encodeURIComponent(message)}`);
+  if (error) return fail("Вход через Discord отменён.");
+  if (!code || !state || state.length > 200 || !dbPool) return fail("Не удалось подтвердить запрос Discord. Попробуй ещё раз.");
+  try {
+    const claimed = await dbPool.query("UPDATE oauth_login_attempts SET consumed_at=now() WHERE state_hash=$1 AND provider='discord' AND expires_at>now() AND consumed_at IS NULL RETURNING state_hash", [sha256(state)]);
+    if (!claimed.rowCount) return fail("Запрос Discord истёк или уже использован.");
+    const tokenResponse = await fetch("https://discord.com/api/v10/oauth2/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: process.env.DISCORD_CLIENT_ID || "", client_secret: process.env.DISCORD_CLIENT_SECRET || "", grant_type: "authorization_code", code, redirect_uri: discordRedirectUri })
+    });
+    if (!tokenResponse.ok) return fail("Discord не подтвердил авторизацию. Проверь Client ID, Client Secret и Redirect URI.");
+    const tokenData = await tokenResponse.json() as { access_token?: string };
+    if (!tokenData.access_token) return fail("Discord не вернул токен доступа.");
+    const profileResponse = await fetch("https://discord.com/api/v10/users/@me", { headers: { authorization: `Bearer ${tokenData.access_token}` } });
+    if (!profileResponse.ok) return fail("Не удалось получить профиль Discord.");
+    const profile = await profileResponse.json() as { id?: string; username?: string; global_name?: string; email?: string; verified?: boolean };
+    const providerId = profile.id?.trim();
+    const email = profile.email?.trim().toLowerCase();
+    if (!providerId || !email || profile.verified !== true) return fail("Discord не передал подтверждённую почту. Разреши доступ к email и подтверди адрес в Discord.");
+    const destination = await finishExternalOAuth("discord", providerId, email, profile.global_name || profile.username || "discord", state, fail);
+    if (typeof destination === "string" && destination.startsWith("https://")) return reply.redirect(destination);
+    return destination;
+  } catch (err) {
+    request.log.error(err);
+    return fail("Не удалось завершить вход через Discord. Попробуй позже.");
+  }
+});
+
+const githubRedirectUri = process.env.GITHUB_REDIRECT_URI || "https://rateit-api-6chg.onrender.com/api/v1/auth/oauth/github/callback";
+app.get("/api/v1/auth/oauth/github/start", async (_request, reply) => {
+  const clientId = process.env.GITHUB_CLIENT_ID;
+  if (!clientId || !process.env.GITHUB_CLIENT_SECRET || !dbPool) return reply.code(503).send({ error: "GitHub-вход пока не настроен на сервере." });
+  const state = randomBytes(32).toString("base64url");
+  await dbPool.query("INSERT INTO oauth_login_attempts(state_hash,provider,expires_at) VALUES($1,'github',now()+interval '10 minutes')", [sha256(state)]);
+  const url = new URL("https://github.com/login/oauth/authorize");
+  url.searchParams.set("client_id", clientId);
+  url.searchParams.set("redirect_uri", githubRedirectUri);
+  url.searchParams.set("scope", "read:user user:email");
+  url.searchParams.set("state", state);
+  return reply.redirect(url.toString());
+});
+app.get<{ Querystring: { code?: string; state?: string; error?: string } }>("/api/v1/auth/oauth/github/callback", async (request, reply) => {
+  const { code, state, error } = request.query;
+  const fail = (message: string) => reply.redirect(`${webOrigin}/?oauth_error=${encodeURIComponent(message)}`);
+  if (error) return fail("Вход через GitHub отменён.");
+  if (!code || !state || state.length > 200 || !dbPool) return fail("Не удалось подтвердить запрос GitHub. Попробуй ещё раз.");
+  try {
+    const claimed = await dbPool.query("UPDATE oauth_login_attempts SET consumed_at=now() WHERE state_hash=$1 AND provider='github' AND expires_at>now() AND consumed_at IS NULL RETURNING state_hash", [sha256(state)]);
+    if (!claimed.rowCount) return fail("Запрос GitHub истёк или уже использован.");
+    const tokenResponse = await fetch("https://github.com/login/oauth/access_token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+      body: new URLSearchParams({ client_id: process.env.GITHUB_CLIENT_ID || "", client_secret: process.env.GITHUB_CLIENT_SECRET || "", code, redirect_uri: githubRedirectUri })
+    });
+    if (!tokenResponse.ok) return fail("GitHub не подтвердил авторизацию. Проверь Client ID, Client Secret и Redirect URI.");
+    const tokenData = await tokenResponse.json() as { access_token?: string };
+    if (!tokenData.access_token) return fail("GitHub не вернул токен доступа.");
+    const headers = { authorization: `Bearer ${tokenData.access_token}`, accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "RATEIT" };
+    const [profileResponse, emailsResponse] = await Promise.all([fetch("https://api.github.com/user", { headers }), fetch("https://api.github.com/user/emails", { headers })]);
+    if (!profileResponse.ok || !emailsResponse.ok) return fail("Не удалось получить подтверждённый профиль GitHub.");
+    const profile = await profileResponse.json() as { id?: number; login?: string; name?: string; email?: string };
+    const emails = await emailsResponse.json() as Array<{ email?: string; primary?: boolean; verified?: boolean }>;
+    const selectedEmail = emails.find(item => item.primary && item.verified)?.email || emails.find(item => item.verified)?.email || profile.email;
+    const providerId = profile.id == null ? "" : String(profile.id);
+    const email = selectedEmail?.trim().toLowerCase();
+    if (!providerId || !email || !email.includes("@")) return fail("GitHub не передал подтверждённую почту. Разреши доступ к адресу электронной почты.");
+    const destination = await finishExternalOAuth("github", providerId, email, profile.name || profile.login || "github", state, fail);
+    if (typeof destination === "string" && destination.startsWith("https://")) return reply.redirect(destination);
+    return destination;
+  } catch (err) {
+    request.log.error(err);
+    return fail("Не удалось завершить вход через GitHub. Попробуй позже.");
+  }
+});
+
 // Google OAuth: server-side authorization code flow with one-time state and exchange ticket.
 const googleRedirectUri = process.env.GOOGLE_REDIRECT_URI || "https://rateit-api-6chg.onrender.com/api/v1/auth/oauth/google/callback";
 const webOrigin = process.env.WEB_ORIGIN || "https://rateit-client.onrender.com";
