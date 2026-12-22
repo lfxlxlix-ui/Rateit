@@ -621,8 +621,41 @@ function TelegramAccountConfirm() {
   </main>;
 }
 
+
+function RateitControl() {
+  const [state,setState]=useState<"checking"|"allowed"|"denied">("checking");
+  const [notice,setNotice]=useState("Проверяем Telegram-доступ…");
+  useEffect(()=>{
+    const telegram=(window as any).Telegram?.WebApp;
+    telegram?.ready?.();
+    telegram?.expand?.();
+    const initData=telegram?.initData as string|undefined;
+    if(!initData){setState("denied");setNotice("Открой RATEIT CONTROL через Telegram-бота @Rateit_accept_bot.");return;}
+    fetch("https://rateit-api-6chg.onrender.com/api/v1/admin/telegram/session",{
+      method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({initData})
+    }).then(async response=>{
+      const data=await response.json();
+      if(!response.ok)throw new Error(data.error||"Нет доступа.");
+      setState("allowed");setNotice("Telegram-аккаунт администратора подтверждён.");
+    }).catch(error=>{setState("denied");setNotice(error instanceof Error?error.message:"Не удалось проверить доступ.");});
+  },[]);
+  return <main className="app control-shell">
+    <header><a className="logo">RATE<span>IT</span> CONTROL</a><span className="online">ADMIN</span></header>
+    <section className="page control-page">
+      <small>SECURE MODERATION · TELEGRAM MINI APP</small>
+      <h1 className="page-title">RATEIT <em>CONTROL</em></h1>
+      <article className="card control-card">
+        <div className={state==="allowed"?"control-status good":"control-status"}>{state==="checking"?"ПРОВЕРКА ДОСТУПА":state==="allowed"?"ДОСТУП ПОДТВЕРЖДЁН":"ДОСТУП ЗАКРЫТ"}</div>
+        <p>{notice}</p>
+        {state==="allowed"&&<div className="control-empty"><h2>Панель модерации</h2><p>Защищённое соединение с аккаунтом администратора установлено. Очередь заявок появится после подключения формы загрузки скриншотов и хранилища проверок.</p></div>}
+      </article>
+    </section>
+  </main>;
+}
+
 export default function App() {
   const [active, setActive] = useState<Tab>("Главная");
+  const isControlPath = window.location.pathname === "/control";
   const isRegistrationPath = window.location.pathname === "/registration";
   const isAccountConfirmPath = window.location.pathname === "/Is-this-your-account";
   const [authOpen, setAuthOpen] = useState(isRegistrationPath);
@@ -638,6 +671,7 @@ export default function App() {
     };
   }, []);
   if (isAccountConfirmPath) return <TelegramAccountConfirm />;
+  if (isControlPath) return <RateitControl />;
   const content = active === "Главная" ? <Home go={setActive} /> : active === "Играть" ? <Play /> : active === "Друзья" ? <Friends /> : active === "История" ? <History /> : <Profile />;
   return <main className="app">
     <header><a className="logo" onClick={() => setActive("Главная")}>RATE<span>IT</span></a><div className="online">● ПРОЕКТ В РАЗРАБОТКЕ</div><div className="header-actions">{!isAuthenticated && <><button className="login-trigger" onClick={() => { setAuthMode("login"); setAuthOpen(true); }}>ВОЙТИ ↗</button><button className="login-trigger" onClick={() => { setAuthMode("register"); setAuthOpen(true); }}>ЗАРЕГИСТРИРОВАТЬСЯ ↗</button></>}<button className="avatar" onClick={() => setActive("Профиль")}>R</button></div></header>
