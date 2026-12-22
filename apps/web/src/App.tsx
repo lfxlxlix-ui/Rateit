@@ -411,6 +411,9 @@ const authProviders = [
   { id: "google", label: "Google", mark: "G" },
   { id: "telegram", label: "Telegram", mark: "➤" },
   { id: "yandex", label: "Яндекс ID", mark: "Я" },
+  { id: "discord", label: "Discord", mark: "D" },
+  { id: "github", label: "GitHub", mark: "⌘" },
+  { id: "email", label: "Email", mark: "@" },
 ] as const;
 
 function AuthPanel({ close, initialMode = "login" }: { close: () => void; initialMode?: AuthMode }) {
@@ -583,7 +586,7 @@ function AuthPanel({ close, initialMode = "login" }: { close: () => void; initia
       <h1 id="auth-title">{title}</h1>
       <p className="auth-subtitle">{mode === "register" ? "Создай профиль и собери все способы входа в одном месте." : mode === "recover" ? "Укажи почту, привязанную к аккаунту RATEIT." : "Войди удобным способом и продолжай свой путь."}</p>
       {mode !== "recover" && <div className="auth-providers">
-        {authProviders.map((provider) => <button type="button" key={provider.id} disabled={telegramBusy} onClick={() => provider.id === "telegram" ? void startTelegramLogin() : provider.id === "google" ? startGoogleLogin() : provider.id === "yandex" ? startYandexLogin() : undefined}>
+        {authProviders.map((provider) => <button type="button" key={provider.id} disabled={telegramBusy} onClick={() => provider.id === "telegram" ? void startTelegramLogin() : provider.id === "google" ? startGoogleLogin() : provider.id === "yandex" ? startYandexLogin() : provider.id === "discord" ? startDiscordLogin() : provider.id === "github" ? startGitHubLogin() : provider.id === "email" ? focusEmailLogin() : undefined}>
           <b>{provider.mark}</b><span>{provider.label}</span><i>↗</i>
         </button>)}
       </div>}
