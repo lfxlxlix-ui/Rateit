@@ -1069,7 +1069,7 @@ function validTelegramWebAppData(initData: string, botToken: string): { telegram
   if (!receivedHash || !/^[a-f0-9]{64}$/i.test(receivedHash) || !Number.isFinite(authDate) ||
       Math.abs(Date.now() / 1000 - authDate) > 300 || !userRaw) return null;
   params.delete("hash");
-  const checkString = [...params.entries()].sort(([a],[b]) => a.localeCompare(b)).map(([k,v]) => `${k}=${v}`).join("\\n");
+  const checkString = [...params.entries()].sort(([a],[b]) => a.localeCompare(b)).map(([k,v]) => `${k}=${v}`).join("\n");
   const secretKey = createHmac("sha256", "WebAppData").update(botToken).digest();
   const expected = createHmac("sha256", secretKey).update(checkString).digest("hex");
   const a = Buffer.from(expected, "hex"), b = Buffer.from(receivedHash, "hex");
