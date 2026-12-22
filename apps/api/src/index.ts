@@ -790,7 +790,7 @@ async function finishExternalOAuth(provider: "discord" | "github", providerId: s
       }
       const base = (displayName || email.split("@")[0] || provider).toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 15) || provider;
       const loginName = `${base}_${randomBytes(4).toString("hex")}`.slice(0, 24);
-      const nickname = (displayName || base).replace(/\\s+/g, " ").slice(0, 24);
+      const nickname = (displayName || base).replace(/\s+/g, " ").slice(0, 24);
       const created = await client.query("INSERT INTO users(nickname,login_name,email) VALUES($1,$2,$3) RETURNING id", [nickname, loginName, email]);
       userId = created.rows[0].id as string;
       await client.query("INSERT INTO player_stats(user_id,elo,level) VALUES($1,750,2)", [userId]);
