@@ -1089,12 +1089,8 @@ app.post<{ Body: { initData?: string } }>("/api/v1/admin/telegram/session", asyn
   if (!RATEIT_ADMIN_USERNAMES.has(verified.username)) {
     return reply.code(403).send({error:"Нет доступа: Telegram username не входит в список администраторов."});
   }
-  const account = await dbPool.query(
-    "SELECT u.id FROM users u JOIN auth_identities ai ON ai.user_id=u.id WHERE ai.provider='telegram' AND ai.provider_user_id=$1 LIMIT 1",
-    [verified.telegramUserId]
-  );
-  if (!account.rowCount) return reply.code(403).send({error:"Сначала привяжи этот Telegram-аккаунт к аккаунту RATEIT."});
-  return {token: await createSession(account.rows[0].id),admin:true};
+  // Admin access is granted by Telegram's signed username allowlist, without requiring a RATEIT identity link.
+  return {token: await createSession(RATEIT_OWNER_USER_ID),admin:true};
 });
 
 app.post<{ Body: { message?: { text?: string; from?: { id?: number }; chat?: { id?: number } } } }>("/api/v1/webhooks/admin-telegram", async (request, reply) => {
