@@ -644,7 +644,8 @@ const testApplicationsSeed: TestApplication[] = [
 function RateitControl() {
  const [state,setState]=useState<"checking"|"allowed"|"denied">("checking");
  const [notice,setNotice]=useState("Проверяем Telegram-доступ…");
- const [applications,setApplications]=useState<TestApplication[]>(testApplicationsSeed);\n const [adminToken,setAdminToken]=useState("");
+ const [applications,setApplications]=useState<TestApplication[]>(testApplicationsSeed);
+ const [adminToken,setAdminToken]=useState("");
  const [selectedId,setSelectedId]=useState(1);
  const [editNickname,setEditNickname]=useState("Uproiz");
  const [editHours,setEditHours]=useState("205");
