@@ -441,6 +441,22 @@ function AuthPanel({ close, initialMode = "login" }: { close: () => void; initia
     window.location.assign(`${apiBase}/api/v1/auth/oauth/yandex/start`);
   };
 
+  const startDiscordLogin = () => {
+    setNotice("");
+    window.location.assign(`${apiBase}/api/v1/auth/oauth/discord/start`);
+  };
+
+  const startGitHubLogin = () => {
+    setNotice("");
+    window.location.assign(`${apiBase}/api/v1/auth/oauth/github/start`);
+  };
+
+  const focusEmailLogin = () => {
+    setMode("login");
+    setNotice("Введи адрес почты и пароль в форме ниже. Email-вход уже доступен.");
+    window.setTimeout(() => document.querySelector(".auth-form")?.scrollIntoView({ behavior: "smooth", block: "center" }), 0);
+  };
+
   const startTelegramLogin = async () => {
     const telegramWindow = window.open("about:blank", "_blank");
     setTelegramBusy(true);
