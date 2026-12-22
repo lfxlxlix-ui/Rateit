@@ -887,7 +887,7 @@ app.get<{ Querystring: { code?: string; state?: string; error?: string } }>("/ap
     if (!profileResponse.ok || !emailsResponse.ok) return fail("Не удалось получить подтверждённый профиль GitHub.");
     const profile = await profileResponse.json() as { id?: number; login?: string; name?: string; email?: string };
     const emails = await emailsResponse.json() as Array<{ email?: string; primary?: boolean; verified?: boolean }>;
-    const selectedEmail = emails.find(item => item.primary && item.verified)?.email || emails.find(item => item.verified)?.email || profile.email;
+    const selectedEmail = emails.find(item => item.primary && item.verified)?.email || emails.find(item => item.verified)?.email;
     const providerId = profile.id == null ? "" : String(profile.id);
     const email = selectedEmail?.trim().toLowerCase();
     if (!providerId || !email || !email.includes("@")) return fail("GitHub не передал подтверждённую почту. Разреши доступ к адресу электронной почты.");
