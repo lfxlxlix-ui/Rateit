@@ -589,7 +589,7 @@ function AuthPanel({ close, initialMode = "login" }: { close: () => void; initia
       </form>
       {notice && <p className="auth-notice" role="status">{notice}</p>}
       <div className="auth-links">
-        {mode === "login" && <><button onClick={() => {setMode("recover");setNotice("");}}>Забыли пароль?</button><button onClick={() => {setMode("register");setNotice("");}}>Создать аккаунт</button></>}
+        {mode === "login" && <button onClick={() => {setMode("recover");setNotice("");}}>Забыли пароль?</button>}
         {mode === "register" && <button onClick={() => {setMode("login");setNotice("");}}>Уже есть аккаунт? Войти</button>}
         {mode === "recover" && <button onClick={() => {setMode("login");setNotice("");}}>Вернуться ко входу</button>}
       </div>
@@ -626,6 +626,7 @@ export default function App() {
   const isRegistrationPath = window.location.pathname === "/registration";
   const isAccountConfirmPath = window.location.pathname === "/Is-this-your-account";
   const [authOpen, setAuthOpen] = useState(isRegistrationPath);
+  const [authMode, setAuthMode] = useState<AuthMode>(isRegistrationPath ? "register" : "login");
   const [isAuthenticated, setIsAuthenticated] = useState(() => Boolean(localStorage.getItem("rateit-session")));
   useEffect(() => {
     const syncAuthState = () => setIsAuthenticated(Boolean(localStorage.getItem("rateit-session")));
@@ -639,9 +640,9 @@ export default function App() {
   if (isAccountConfirmPath) return <TelegramAccountConfirm />;
   const content = active === "Главная" ? <Home go={setActive} /> : active === "Играть" ? <Play /> : active === "Друзья" ? <Friends /> : active === "История" ? <History /> : <Profile />;
   return <main className="app">
-    <header><a className="logo" onClick={() => setActive("Главная")}>RATE<span>IT</span></a><div className="online">● ПРОЕКТ В РАЗРАБОТКЕ</div><div className="header-actions">{!isAuthenticated && <button className="login-trigger" onClick={() => setAuthOpen(true)}>ВОЙТИ ↗</button>}<button className="avatar" onClick={() => setActive("Профиль")}>R</button></div></header>
+    <header><a className="logo" onClick={() => setActive("Главная")}>RATE<span>IT</span></a><div className="online">● ПРОЕКТ В РАЗРАБОТКЕ</div><div className="header-actions">{!isAuthenticated && <><button className="login-trigger" onClick={() => { setAuthMode("login"); setAuthOpen(true); }}>ВОЙТИ ↗</button><button className="login-trigger" onClick={() => { setAuthMode("register"); setAuthOpen(true); }}>ЗАРЕГИСТРИРОВАТЬСЯ ↗</button></>}<button className="avatar" onClick={() => setActive("Профиль")}>R</button></div></header>
     {content}
-    {authOpen && <AuthPanel initialMode={isRegistrationPath ? "register" : "login"} close={() => { setAuthOpen(false); if (isRegistrationPath) window.location.assign("/"); }} />}
+    {authOpen && <AuthPanel initialMode={authMode} close={() => { setAuthOpen(false); if (isRegistrationPath) window.location.assign("/"); }} />}
     <nav aria-label="Основная навигация">{tabs.map((t, i) => <button key={t} aria-current={active === t ? "page" : undefined} className={active === t ? "active" : ""} onClick={() => setActive(t)}><strong>{["⌂", "♧", "+", "▤", "◉"][i]}</strong>{t}</button>)}</nav>
   </main>;
 }
