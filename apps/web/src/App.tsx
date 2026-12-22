@@ -419,6 +419,11 @@ function AuthPanel({ close, initialMode = "login" }: { close: () => void; initia
   const [telegramVerified, setTelegramVerified] = useState(false);
   const apiBase = "https://rateit-api-6chg.onrender.com";
 
+  const startGoogleLogin = () => {
+    setNotice("");
+    window.location.assign(`${apiBase}/api/v1/auth/oauth/google/start`);
+  };
+
   const startTelegramLogin = async () => {
     const telegramWindow = window.open("about:blank", "_blank");
     setTelegramBusy(true);
@@ -564,7 +569,7 @@ function AuthPanel({ close, initialMode = "login" }: { close: () => void; initia
       <h1 id="auth-title">{title}</h1>
       <p className="auth-subtitle">{mode === "register" ? "Создай профиль и собери все способы входа в одном месте." : mode === "recover" ? "Укажи почту, привязанную к аккаунту RATEIT." : "Войди удобным способом и продолжай свой путь."}</p>
       {mode !== "recover" && <div className="auth-providers">
-        {authProviders.map((provider) => <button type="button" key={provider.id} disabled={telegramBusy} onClick={() => provider.id === "telegram" ? void startTelegramLogin() : setNotice(`${provider.label}: подключение появится после настройки провайдера.`)}>
+        {authProviders.map((provider) => <button type="button" key={provider.id} disabled={telegramBusy} onClick={() => provider.id === "telegram" ? void startTelegramLogin() : provider.id === "google" ? startGoogleLogin() : setNotice(`${provider.label}: подключение будет добавлено следующим этапом.`)}>
           <b>{provider.mark}</b><span>{provider.label}</span><i>↗</i>
         </button>)}
       </div>}
@@ -701,6 +706,29 @@ export default function App() {
   const [authOpen, setAuthOpen] = useState(isRegistrationPath);
   const [authMode, setAuthMode] = useState<AuthMode>(isRegistrationPath ? "register" : "login");
   const [isAuthenticated, setIsAuthenticated] = useState(() => Boolean(localStorage.getItem("rateit-session")));
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const ticket = params.get("oauth_ticket");
+    const oauthError = params.get("oauth_error");
+    if (oauthError) {
+      window.history.replaceState({}, "", window.location.pathname);
+      window.alert(oauthError);
+      return;
+    }
+    if (!ticket) return;
+    window.history.replaceState({}, "", window.location.pathname);
+    fetch("https://rateit-api-6chg.onrender.com/api/v1/auth/oauth/exchange", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ticket })
+    }).then(async response => {
+      const data = await response.json() as { token?: string; user?: unknown; error?: string };
+      if (!response.ok || !data.token) throw new Error(data.error || "Не удалось завершить вход Google.");
+      localStorage.setItem("rateit-session", data.token);
+      if (data.user) localStorage.setItem("rateit-user", JSON.stringify(data.user));
+      window.location.assign("/");
+    }).catch(error => window.alert(error instanceof Error ? error.message : "Ошибка входа Google."));
+  }, []);
   useEffect(() => {
     const syncAuthState = () => setIsAuthenticated(Boolean(localStorage.getItem("rateit-session")));
     window.addEventListener("storage", syncAuthState);
